@@ -13,7 +13,8 @@ export function useOverlayKeys(input: ResolvedOverlayRegistration) {
       getLayer: () => current.current.layer,
       getKeys: () => current.current.keys,
       onKeyDown: (event) => current.current.onKeyDown(event),
+      passive: input.passive ?? false,
     });
-  }, [input.active, input.manageFocus]);
+  }, [input.active, input.manageFocus, input.passive]);
   return setScope;
 }
