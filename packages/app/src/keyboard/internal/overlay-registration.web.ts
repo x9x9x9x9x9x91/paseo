@@ -49,6 +49,7 @@ interface WebOverlayEntry {
   restoreFocus: FocusTarget | null;
   openerElement: Element | null;
   manageFocus: boolean;
+  passive: boolean;
 }
 
 const focusEntries = new WeakMap<OverlayEntry, WebOverlayEntry>();
@@ -177,7 +178,7 @@ function attachWebOverlayListeners(): void {
 }
 
 function detachWebOverlayListeners(): void {
-  if (!webOverlayListenersAttached || overlays.hasActive()) return;
+  if (!webOverlayListenersAttached || overlays.hasEntries()) return;
   window.removeEventListener("keydown", handleWebOverlayKeyDown, true);
   document.removeEventListener("focusin", handleWebOverlayFocus, true);
   webOverlayListenersAttached = false;
@@ -188,6 +189,7 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
     getLayer: entry.getLayer,
     getKeys: entry.getKeys,
     onKeyDown: (event) => dispatchOverlayEntry(entry, event),
+    passive: entry.passive,
   };
   focusEntries.set(registration, entry);
   const remove = overlays.register(registration);
@@ -262,6 +264,7 @@ export function useOverlayKeys({
   keys,
   onKeyDown,
   manageFocus = true,
+  passive = false,
   restoreFocusRef: preferredRestoreFocusRef,
 }: OverlayRegistration) {
   const scopeRef = useRef<HTMLElement | null>(null);
@@ -322,10 +325,11 @@ export function useOverlayKeys({
       restoreFocus: capturedRestoreFocusRef.current,
       openerElement: capturedOpenerElementRef.current,
       manageFocus,
+      passive,
     };
     removeEntryRef.current = addWebOverlay(entry);
     registeredRef.current = true;
-  }, [manageFocus]);
+  }, [manageFocus, passive]);
 
   const setScope = useCallback(
     (node: unknown) => {
