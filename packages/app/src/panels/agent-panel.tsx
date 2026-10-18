@@ -63,6 +63,10 @@ import {
 } from "@/components/rewind";
 import { useAgentDescriptor } from "@/agent-presentation";
 import {
+  ComposerQuoteProvider,
+  type ComposerQuoteTarget,
+} from "@/assistant-selection-copy/composer-quote";
+import {
   useToastHost,
   type DismissToastById,
   type ToastApi,
@@ -1417,6 +1421,21 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     onAttentionInputFocus();
     return false;
   }, [onAttentionInputFocus]);
+  // A quote goes into the agent's own composer, so only where that composer shows.
+  const quoteTarget = useMemo<ComposerQuoteTarget | null>(
+    () =>
+      isPaneFocused && showsComposer && !draft && hasActiveComposer
+        ? { textSource: agentInputDraft.textSource, setText: agentInputDraft.replaceText }
+        : null,
+    [
+      agentInputDraft.replaceText,
+      agentInputDraft.textSource,
+      draft,
+      hasActiveComposer,
+      isPaneFocused,
+      showsComposer,
+    ],
+  );
   // The list places itself at the newest message once, when it mounts, so it mounts with its
   // messages. Mounted empty, it counts as placed before there is anything to place.
   const streamContent = (
@@ -1448,6 +1467,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             reservesTrack={showsTrack}
             onInitialHistoryVisibilityChange={historyPresentation.onInitialHistoryVisibilityChange}
             toast={toastApi}
+            quoteTarget={quoteTarget}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
             onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
           />
@@ -1864,6 +1884,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   reservesTrack,
   onInitialHistoryVisibilityChange,
   toast,
+  quoteTarget,
   onOpenWorkspaceFile,
   onOpenWorkspaceDirectory,
 }: {
@@ -1882,6 +1903,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   reservesTrack: boolean;
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   toast: ReturnType<typeof useToastHost>["api"];
+  quoteTarget: ComposerQuoteTarget | null;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
   onOpenWorkspaceDirectory?: (directoryPath: string) => void;
 }) {
@@ -1964,28 +1986,30 @@ const AgentStreamSection = memo(function AgentStreamSection({
     return null;
   }
   return (
-    <AgentStreamView
-      ref={streamViewRef}
-      agentId={agent.id}
-      serverId={serverId}
-      workspace={workspace ?? undefined}
-      context={agent}
-      streamItems={streamItems}
-      pendingPermissions={pendingPermissions}
-      routeBottomAnchorRequest={routeBottomAnchorRequest}
-      isAuthoritativeHistoryReady={hasAppliedAuthoritativeHistory}
-      isInitialHistoryLoading={isInitialHistoryLoading}
-      revealInitialHistory={revealInitialHistory}
-      suppressInitialHide={suppressInitialHide}
-      onInitialHistoryVisibilityChange={onInitialHistoryVisibilityChange}
-      bottomOverlayTailClearance={bottomOverlayTailClearance}
-      bottomOverlayControlClearance={bottomOverlayControlClearance}
-      toast={toast}
-      pendingMessageSubmissions={pendingMessageSubmissions}
-      turnPresentation={turnPresentation}
-      onOpenWorkspaceFile={onOpenWorkspaceFile}
-      onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
-    />
+    <ComposerQuoteProvider target={quoteTarget}>
+      <AgentStreamView
+        ref={streamViewRef}
+        agentId={agent.id}
+        serverId={serverId}
+        workspace={workspace ?? undefined}
+        context={agent}
+        streamItems={streamItems}
+        pendingPermissions={pendingPermissions}
+        routeBottomAnchorRequest={routeBottomAnchorRequest}
+        isAuthoritativeHistoryReady={hasAppliedAuthoritativeHistory}
+        isInitialHistoryLoading={isInitialHistoryLoading}
+        revealInitialHistory={revealInitialHistory}
+        suppressInitialHide={suppressInitialHide}
+        onInitialHistoryVisibilityChange={onInitialHistoryVisibilityChange}
+        bottomOverlayTailClearance={bottomOverlayTailClearance}
+        bottomOverlayControlClearance={bottomOverlayControlClearance}
+        toast={toast}
+        pendingMessageSubmissions={pendingMessageSubmissions}
+        turnPresentation={turnPresentation}
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+        onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
+      />
+    </ComposerQuoteProvider>
   );
 });
 
