@@ -22,4 +22,10 @@ export interface OverlayRegistration {
   manageFocus?: boolean;
   /** The action scope name the overlay covers the app with, such as `paseo/dialog`. */
   name?: string;
+  /**
+   * A control that rides on the user's own text selection still answers keys first, so
+   * Escape dismisses it instead of interrupting the agent, but it does not count as an open
+   * overlay: find shortcuts keep working while it shows.
+   */
+  passive?: boolean;
 }
