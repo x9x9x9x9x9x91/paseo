@@ -50,6 +50,12 @@ export interface SidebarFolderActions {
   renameFolder: (folderId: string, name: string) => void;
   /** Removes the folder and leaves its projects in the list where it stood. */
   removeFolder: (folderId: string) => void;
+  /** The folder new projects land in, if one is ticked (ALM-5108). */
+  landingFolderId: string | null;
+  /** Puts every repo in no folder into the folder, a plain folder project aside (ALM-5108). */
+  moveLooseProjectsToFolder: (folderId: string) => void;
+  /** Ticks the folder as the one new projects land in, or unticks it if it is (ALM-5108). */
+  toggleLandingFolder: (folderId: string) => void;
 }
 
 const SidebarFolderActionsContext = createContext<SidebarFolderActions | null>(null);
