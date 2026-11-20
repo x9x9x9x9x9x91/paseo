@@ -265,6 +265,7 @@ export class WorkspaceDirectoryReplica {
     this.replace(snapshot);
     const mutations = this.applyDeltas(deltas);
     useSessionStore.getState().setHasHydratedWorkspaces(this.serverId, true);
+    useSessionStore.getState().setHasListedWorkspaces(this.serverId, true);
     return mutations;
   }
 
