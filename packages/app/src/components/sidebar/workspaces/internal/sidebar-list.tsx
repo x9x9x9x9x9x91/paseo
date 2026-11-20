@@ -192,7 +192,7 @@ function useSidebarListFolderActions(
         store.setLandingFolder(
           folderId,
           allProjects().map((project) => project.viewKey),
-          stores.displayStore.getSnapshot().hydratedServerIds,
+          stores.displayStore.getSnapshot().listedServerIds,
         );
       },
       folderIdOf: (projectKey) =>
