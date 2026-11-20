@@ -58,6 +58,7 @@ import {
   hasAuthoritativeWorkspaceLabelCatalog,
   useWorkspaceLabelProjection,
 } from "@/workspace-labels";
+import { moveProjectsIntoFolderWithOrder } from "./actions";
 import {
   buildSidebarProjection,
   buildSidebarShortcutsProjection,
@@ -461,6 +462,17 @@ function useSidebarFilteredData(options: {
   const savedFolders = useSidebarFoldersStore((state) => state.folders);
   const foldsUnderFilter = useSidebarFoldersStore((state) => state.foldsUnderFilter);
   const folderIdByProjectKey = useSidebarFoldersStore((state) => state.folderIdByProjectKey);
+  const landingFolderId = useSidebarFoldersStore((state) => state.landingFolderId);
+  // A project that appears while a folder is ticked "New projects land here" goes into it, one a
+  // project filter hides too: the list read is every project on the hosts shown (ALM-5108).
+  const landingActive = options.demandEnabled;
+  useEffect(() => {
+    if (!landingActive || landingFolderId === null) return;
+    const projects = list.projects;
+    moveProjectsIntoFolderWithOrder(landingFolderId, () =>
+      useSidebarFoldersStore.getState().landNewProjects(projects),
+    );
+  }, [landingActive, landingFolderId, list.projects]);
 
   const availableLabelNames = useMemo(
     () => labelHosts.flatMap((host) => host.labels.map((label) => label.name)),

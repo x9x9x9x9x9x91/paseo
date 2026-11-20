@@ -17,6 +17,7 @@ import { projectKeysWithProjectInFolder } from "@/components/sidebar/sidebar-fol
 import { useSidebarFoldersStore } from "@/stores/sidebar-folders-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import {
+  moveProjectsIntoFolderWithOrder,
   persistProjectOrder,
   persistRowReorder,
   persistSectionReorder,
@@ -166,12 +167,33 @@ function useSidebarListFolderActions(
 ): SidebarFolderActions {
   // Every folder, a folder a filter hides included: the picker is no list of rows (ALM-5054).
   const folders = useSidebarFoldersStore((state) => state.folders);
+  const landingFolderId = useSidebarFoldersStore((state) => state.landingFolderId);
 
   return useMemo<SidebarFolderActions>(() => {
     const visibleProjectKeys = () =>
       collectProjectListOrderKeys(stores.visualStore.getSnapshot().projection.sections);
+    // Both read every project the hosts shown hold, those a project filter hides too, since a
+    // folder is filled and landed for the whole list, not the filtered one (ALM-5108).
+    const allProjects = () => stores.displayStore.getSnapshot().allProjects;
     return {
       folders,
+      landingFolderId,
+      moveLooseProjectsToFolder: (folderId) => {
+        moveProjectsIntoFolderWithOrder(folderId, () =>
+          useSidebarFoldersStore.getState().moveLooseProjectsToFolder(folderId, allProjects()),
+        );
+      },
+      toggleLandingFolder: (folderId) => {
+        const store = useSidebarFoldersStore.getState();
+        if (store.landingFolderId === folderId) {
+          store.setLandingFolder(null, []);
+          return;
+        }
+        store.setLandingFolder(
+          folderId,
+          allProjects().map((project) => project.viewKey),
+        );
+      },
       folderIdOf: (projectKey) =>
         useSidebarFoldersStore.getState().folderIdByProjectKey[projectKey] ?? null,
       moveProjectToFolder: (projectKey, folderId) => {
@@ -206,7 +228,7 @@ function useSidebarListFolderActions(
         useSidebarFoldersStore.getState().removeFolder(folderId);
       },
     };
-  }, [folders, stores]);
+  }, [folders, landingFolderId, stores]);
 }
 
 const styles = StyleSheet.create({
