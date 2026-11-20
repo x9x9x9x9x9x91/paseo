@@ -343,7 +343,11 @@ function GroupSectionView({
           isDragging={isDragging}
         />
       ) : null}
-      {content}
+      {section.memberOrderKeys !== undefined && section.body.length > 0 ? (
+        <View style={styles.folderMembers}>{content}</View>
+      ) : (
+        content
+      )}
     </View>
   );
 }
@@ -476,11 +480,19 @@ function DraggableSectionsBlock({
     [callbacks],
   );
 
+  // A dragged folder carries its projects: its key stands for them in the order.
   const handleReorderKeys = useCallback(
     (keys: string[]) => {
-      onReorderSections(order, keys);
+      const membersByKey = new Map<string, readonly string[]>();
+      for (const item of items) {
+        if (item.memberOrderKeys) membersByKey.set(sectionKeyExtractor(item), item.memberOrderKeys);
+      }
+      onReorderSections(
+        order,
+        keys.flatMap((key) => membersByKey.get(key) ?? [key]),
+      );
     },
-    [onReorderSections, order],
+    [items, onReorderSections, order],
   );
 
   return (
@@ -531,8 +543,14 @@ function NewWorkspaceGhostRow({
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create((theme) => ({
   sectionsListContainer: {
     width: "100%",
   },
-});
+  // An open folder's projects step in once, so they read as inside it; padding keeps their hover
+  // fills the same box as the rows outside the folder.
+  folderMembers: {
+    paddingLeft: theme.spacing[3],
+    paddingBottom: theme.spacing[2],
+  },
+}));
