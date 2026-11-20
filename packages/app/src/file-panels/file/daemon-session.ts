@@ -5,8 +5,12 @@ import {
   computeSampledByteFingerprint,
   parseRasterImageDimensions,
 } from "@/assistant-image/raster-dimensions";
-import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import {
+  collectRetainedAttachmentIds,
+  retainAttachmentForGarbageCollection,
+} from "@/attachments/gc-retention";
+import {
+  deleteAttachments,
   findExistingAttachment,
   persistAttachmentFromBytes,
   readAttachmentBytes,
@@ -264,19 +268,26 @@ export function createDaemonFileSession(
       });
     },
     async createUrl({ target, bytes, mimeType }) {
+      // A read's image is the workspace file cache's to keep; only a preview made here goes with
+      // its URL.
+      const cachedAttachment = persistedByBytes.get(bytes);
       const attachment =
-        persistedByBytes.get(bytes) ??
+        cachedAttachment ??
         (await persistAttachment({
           id: createPreviewAttachmentId({
             mimeType,
             path: `${target.cwd}/${target.path}`,
             contentLength: bytes.byteLength,
-            contentKey: String(Date.now()),
+            // A part of its own per preview: two of one file in one millisecond, in this window or
+            // another, would share an id, and the first one closed would delete the other's file.
+            contentKey: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
           }),
           bytes,
           mimeType,
           fileName: getFileNameFromPath(target.path),
         }));
+      // Nothing else names a preview's attachment, so the sweep keeps it only while its URL is
+      // held (on native the URL is the stored file itself), and it goes with the URL (ALM-5127).
       const releaseRetention = retainAttachment(attachment.id);
       let url: string;
       try {
@@ -289,7 +300,12 @@ export function createDaemonFileSession(
         url,
         release() {
           releaseRetention();
-          void releaseUrl({ attachment, url });
+          void (async () => {
+            await releaseUrl({ attachment, url });
+            if (cachedAttachment) return;
+            if (collectRetainedAttachmentIds().has(attachment.id)) return;
+            await deleteAttachments([attachment]);
+          })();
         },
       };
     },
