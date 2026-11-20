@@ -70,6 +70,7 @@ const EMPTY_WORKSPACE_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new 
 const EMPTY_PLACEMENTS: SidebarWorkspacePlacement[] = [];
 const EMPTY_PROJECTS: SidebarProjectEntry[] = [];
 const EMPTY_STRINGS: readonly string[] = [];
+const EMPTY_SERVER_IDS: string[] = [];
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const EMPTY_ICONS: ReadonlyMap<string, string | null> = new Map();
 const EMPTY_BADGES: ReadonlyMap<string, HostBadgeModel> = new Map();
@@ -306,6 +307,8 @@ export interface SidebarDisplayModel {
    * narrowing the filter deletes the rows that would undo it.
    */
   allProjects: SidebarProjectEntry[];
+  /** The hosts whose projects the host itself has listed, as a landing tick records (ALM-5148). */
+  hydratedServerIds: string[];
   /** The project filter as it is actually being applied — see `resolveActiveProjectFilters`. */
   resolvedProjectFilters: readonly string[];
   workspaceSortSupported: boolean;
@@ -378,6 +381,7 @@ function createSidebarModelStores(): SidebarModelStores {
     }),
     displayStore: new ExternalValueStore<SidebarDisplayModel>({
       allProjects: EMPTY_PROJECTS,
+      hydratedServerIds: EMPTY_SERVER_IDS,
       resolvedProjectFilters: EMPTY_STRINGS,
       workspaceSortSupported: true,
     }),
@@ -403,6 +407,7 @@ function createSidebarModelStores(): SidebarModelStores {
 function areDisplayModelsEqual(a: SidebarDisplayModel, b: SidebarDisplayModel): boolean {
   if (
     a.allProjects !== b.allProjects ||
+    a.hydratedServerIds !== b.hydratedServerIds ||
     a.workspaceSortSupported !== b.workspaceSortSupported ||
     a.resolvedProjectFilters.length !== b.resolvedProjectFilters.length
   ) {
@@ -464,15 +469,17 @@ function useSidebarFilteredData(options: {
   const folderIdByProjectKey = useSidebarFoldersStore((state) => state.folderIdByProjectKey);
   const landingFolderId = useSidebarFoldersStore((state) => state.landingFolderId);
   // A project that appears while a folder is ticked "New projects land here" goes into it, one a
-  // project filter hides too: the list read is every project on the hosts shown (ALM-5108).
+  // project filter hides too: the list read is every project on the hosts shown (ALM-5108). A
+  // host shown for the first time since the tick lands nothing of its first listing (ALM-5148).
   const landingActive = options.demandEnabled;
   useEffect(() => {
     if (!landingActive || landingFolderId === null) return;
     const projects = list.projects;
+    const listedServerIds = list.hydratedServerIds;
     moveProjectsIntoFolderWithOrder(landingFolderId, () =>
-      useSidebarFoldersStore.getState().landNewProjects(projects),
+      useSidebarFoldersStore.getState().landNewProjects(projects, listedServerIds),
     );
-  }, [landingActive, landingFolderId, list.projects]);
+  }, [landingActive, landingFolderId, list.projects, list.hydratedServerIds]);
 
   const availableLabelNames = useMemo(
     () => labelHosts.flatMap((host) => host.labels.map((label) => label.name)),
@@ -882,6 +889,7 @@ function SidebarVisualProducerCore({
     stores.displayStore.publish(
       {
         allProjects: data.list.projects,
+        hydratedServerIds: data.list.hydratedServerIds,
         resolvedProjectFilters: data.resolvedProjectFilters,
         workspaceSortSupported: data.list.workspaceSortSupported,
       },
