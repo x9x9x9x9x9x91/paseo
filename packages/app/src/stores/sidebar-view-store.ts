@@ -98,10 +98,12 @@ const SidebarLabelFilterSchema = z.object({
 });
 // Not strict: a newer build saves fields this one does not know, and a strict schema would
 // reset the whole arrangement when someone goes back a version.
+// A value a later build adds to a choice reads as its default, so it fails only itself; never as
+// unset, which a merge would spread over the default (ALM-5138).
 const SidebarViewPersistedStateSchema = z.object({
-  workspaceSort: z.enum(SIDEBAR_SORTS).optional(),
+  workspaceSort: z.enum(SIDEBAR_SORTS).optional().catch("created"),
   showBackground: z.boolean().optional(),
-  groupMode: PersistedSidebarGroupModeSchema.optional(),
+  groupMode: PersistedSidebarGroupModeSchema.optional().catch("project"),
   hostFilters: z.array(z.string()).optional(),
   hostFilter: z.string().nullable().optional(),
   projectFilters: z.array(z.string()).optional(),
