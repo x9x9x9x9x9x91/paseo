@@ -115,7 +115,9 @@ function GrowsAfterOpen({ afterMs, from, to }: { afterMs: number; from: Size; to
   return <View testID="body" style={grown ? to : from} />;
 }
 
-function mountMenuAbovePill(body: ReactNode): void {
+function noop(): void {}
+
+function mountMenuAbovePill(body: ReactNode, pages?: readonly MenuPageDefinition[]): void {
   mount(
     <View style={PILL_POSITION}>
       <MenuRoot>
@@ -129,6 +131,7 @@ function mountMenuAbovePill(body: ReactNode): void {
           minWidth={280}
           maxWidth={620}
           testID="panel"
+          pages={pages}
         >
           {body}
         </MenuSurface>
@@ -208,6 +211,42 @@ describe("anchored menu surface on web", () => {
     const body = element("body").getBoundingClientRect();
     const panel = element("panel").getBoundingClientRect();
     expect(panel.width).toBeGreaterThanOrEqual(body.width);
+  });
+
+  // A sub page whose field took focus as it mounted keeps it once placed, rather than handing it
+  // to the page's first enabled row, as on a folder's Rename page (ALM-5057).
+  it("leaves focus in a sub page's autofocused field once placed", async () => {
+    const renamePage: MenuPageDefinition = {
+      id: "rename",
+      title: "Rename",
+      hoverIntent: false,
+      content: (
+        <>
+          <MenuTextField
+            initialValue="Workers"
+            onChangeText={noop}
+            placeholder="Name"
+            autoFocus
+            testID="field"
+          />
+          <MenuItem onSelect={noop} testID="confirm">
+            Rename
+          </MenuItem>
+        </>
+      ),
+    };
+    mountMenuAbovePill(
+      <MenuSubTrigger id="rename" testID="open-rename">
+        Rename
+      </MenuSubTrigger>,
+      [renamePage],
+    );
+    await wait(SETTLE_MS);
+
+    act(() => element("open-rename").click());
+    await wait(SETTLE_MS);
+
+    expect(document.activeElement).toBe(element("field"));
   });
 });
 
@@ -884,8 +923,6 @@ describe("MenuOverlay contentArea clamping", () => {
     expect(Math.round(rect.width)).toBe(pose.contentArea.width - 32);
   });
 });
-
-function noop(): void {}
 
 describe("menu text field keys on web", () => {
   beforeEach(async () => {
