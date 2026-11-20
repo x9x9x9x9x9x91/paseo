@@ -10,6 +10,7 @@ import ExternalLink from "lucide-react-native/icons/external-link";
 import Folder from "lucide-react-native/icons/folder";
 import FolderInput from "lucide-react-native/icons/folder-input";
 import FolderOpen from "lucide-react-native/icons/folder-open";
+import Inbox from "lucide-react-native/icons/inbox";
 import Pencil from "lucide-react-native/icons/pencil";
 import Settings from "lucide-react-native/icons/settings";
 import Trash2 from "lucide-react-native/icons/trash";
@@ -43,6 +44,7 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { controlSizingForLayout } from "@/components/ui/control-geometry";
@@ -85,6 +87,7 @@ const ThemedFolder = withUnistyles(Folder);
 const ThemedFolderOpen = withUnistyles(FolderOpen);
 const ThemedFolderInput = withUnistyles(FolderInput);
 const ThemedPencil = withUnistyles(Pencil);
+const ThemedInbox = withUnistyles(Inbox);
 
 const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
@@ -117,6 +120,7 @@ const moveToFolderLeadingIcon = (
   <ThemedFolderInput size={14} uniProps={foregroundMutedColorMapping} />
 );
 const renameFolderLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
+const landingFolderLeadingIcon = <ThemedInbox size={14} uniProps={foregroundMutedColorMapping} />;
 const folderClosedLeadingIcon = <ThemedFolder size={16} uniProps={foregroundMutedColorMapping} />;
 const folderOpenLeadingIcon = <ThemedFolderOpen size={16} uniProps={foregroundMutedColorMapping} />;
 
@@ -425,10 +429,41 @@ function GroupHeaderWithMenu({
   );
 }
 
-function FolderMenuItems({ folder, onRemove }: { folder: SidebarFolder; onRemove: () => void }) {
+/** What a folder's menu does besides renaming and removing it (ALM-5108). */
+interface FolderMenuActions {
+  /** This folder is the one new projects land in. */
+  landing: boolean;
+  onMoveLooseProjects: () => void;
+  onToggleLanding: () => void;
+  onRemove: () => void;
+}
+
+function FolderMenuItems({
+  folder,
+  actions,
+}: {
+  folder: SidebarFolder;
+  actions: FolderMenuActions;
+}) {
   const { t } = useTranslation();
   return (
     <>
+      <ContextMenuItem
+        testID={`sidebar-folder-menu-move-loose-${folder.id}`}
+        leading={moveToFolderLeadingIcon}
+        onSelect={actions.onMoveLooseProjects}
+      >
+        {t("sidebar.folder.moveLooseHere")}
+      </ContextMenuItem>
+      <ContextMenuItem
+        testID={`sidebar-folder-menu-landing-${folder.id}`}
+        leading={landingFolderLeadingIcon}
+        selected={actions.landing}
+        onSelect={actions.onToggleLanding}
+      >
+        {t("sidebar.folder.landHere")}
+      </ContextMenuItem>
+      <ContextMenuSeparator />
       <DropdownMenuSubTrigger
         id={FOLDER_RENAME_PAGE_ID}
         leading={renameFolderLeadingIcon}
@@ -439,7 +474,7 @@ function FolderMenuItems({ folder, onRemove }: { folder: SidebarFolder; onRemove
       <ContextMenuItem
         testID={`sidebar-folder-menu-remove-${folder.id}`}
         leading={trash2LeadingIcon}
-        onSelect={onRemove}
+        onSelect={actions.onRemove}
       >
         {t("sidebar.folder.remove")}
       </ContextMenuItem>
@@ -450,7 +485,8 @@ function FolderMenuItems({ folder, onRemove }: { folder: SidebarFolder; onRemove
 /**
  * A folder's row: its icon, its name, and its fold. A folded folder shows no status of the
  * projects inside it, since it holds the ones you do not visit (Tim's pick on ALM-5044).
- * Right-click renames or removes it, as it opens a project's menu; it drags like a project row.
+ * Right-click renames or removes it, as it opens a project's menu, fills it with every loose repo,
+ * or makes it the one new projects land in (ALM-5108); it drags like a project row.
  */
 function FolderGroupHeader({
   header,
@@ -481,8 +517,13 @@ function FolderGroupHeader({
     (name: string) => folderActions?.renameFolder(folder.id, name),
     [folder.id, folderActions],
   );
-  const handleRemove = useCallback(
-    () => folderActions?.removeFolder(folder.id),
+  const menuActions = useMemo<FolderMenuActions>(
+    () => ({
+      landing: folderActions?.landingFolderId === folder.id,
+      onMoveLooseProjects: () => folderActions?.moveLooseProjectsToFolder(folder.id),
+      onToggleLanding: () => folderActions?.toggleLandingFolder(folder.id),
+      onRemove: () => folderActions?.removeFolder(folder.id),
+    }),
     [folder.id, folderActions],
   );
   const pages = useFolderMenuPages(folder, handleRename);
@@ -559,7 +600,7 @@ function FolderGroupHeader({
           pages={pages}
           testID={`sidebar-folder-context-menu-${folder.id}`}
         >
-          <FolderMenuItems folder={folder} onRemove={handleRemove} />
+          <FolderMenuItems folder={folder} actions={menuActions} />
         </ContextMenuContent>
       ) : null}
     </ContextMenu>
