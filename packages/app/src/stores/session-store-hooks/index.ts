@@ -7,6 +7,7 @@ import {
   createWorkspaceStructureSelector,
   selectHasHydratedWorkspaces,
   selectHydratedWorkspaceServerIds,
+  selectListedWorkspaceServerIds,
   selectSettledCachedDirectoryServerIds,
   selectWorkspaceDirectoryServerIds,
   selectHasWorkspaces,
@@ -72,6 +73,14 @@ export function useHydratedWorkspaceServerIds(serverIds: string[]): string[] {
   return useStoreWithEqualityFn(
     useSessionStore,
     (state) => selectHydratedWorkspaceServerIds(state, serverIds),
+    workspaceEqualityFns.deep,
+  );
+}
+
+export function useListedWorkspaceServerIds(serverIds: string[]): string[] {
+  return useStoreWithEqualityFn(
+    useSessionStore,
+    (state) => selectListedWorkspaceServerIds(state, serverIds),
     workspaceEqualityFns.deep,
   );
 }
