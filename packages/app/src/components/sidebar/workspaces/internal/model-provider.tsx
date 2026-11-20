@@ -47,6 +47,7 @@ import {
 } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarFoldersStore } from "@/stores/sidebar-folders-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import {
   hasActiveSidebarLabelFilter,
@@ -459,6 +460,8 @@ function useSidebarFilteredData(options: {
     (state) => state.collapsedWorkspaces,
   );
   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
+  const folders = useSidebarFoldersStore((state) => state.folders);
+  const folderIdByProjectKey = useSidebarFoldersStore((state) => state.folderIdByProjectKey);
 
   const hasActiveHostFilter = hostFilters.length > 0;
   const resolvedProjectFilters = useMemo(
@@ -594,6 +597,8 @@ function useSidebarFilteredData(options: {
     pinnedCollapsed,
     workspacesCollapsed,
     pinnedWorkspaceOrder,
+    folders,
+    folderIdByProjectKey,
     filteredWorkspaceEntriesByKey,
     filteredProjects,
     filteredUnownedWorkspaces,
@@ -802,6 +807,8 @@ function SidebarVisualProducerCore({
           workspacesCollapsed: data.workspacesCollapsed,
           collapsedProjectKeys: data.collapsedProjectKeys,
           collapsedWorkspaceGroupKeys: data.collapsedWorkspaceGroupKeys,
+          folders: data.folders,
+          folderIdByProjectKey: data.folderIdByProjectKey,
           t,
           expanded: effectiveExpanded,
           badges,
@@ -826,6 +833,8 @@ function SidebarVisualProducerCore({
       data.filteredProjects,
       data.filteredUnownedWorkspaces,
       data.filteredWorkspaceEntriesByKey,
+      data.folderIdByProjectKey,
+      data.folders,
       data.groupMode,
       data.list.isInitialLoad,
       data.list.projectNamesByViewKey,
@@ -922,6 +931,8 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
           workspacesCollapsed: data.workspacesCollapsed,
           collapsedProjectKeys: data.collapsedProjectKeys,
           collapsedWorkspaceGroupKeys: data.collapsedWorkspaceGroupKeys,
+          folders: data.folders,
+          folderIdByProjectKey: data.folderIdByProjectKey,
           t,
         },
         stores.shortcutStore.getSnapshot().shortcutModel,
@@ -932,6 +943,8 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
       data.filteredProjects,
       data.filteredUnownedWorkspaces,
       data.filteredWorkspaceEntriesByKey,
+      data.folderIdByProjectKey,
+      data.folders,
       data.groupMode,
       data.list.projectNamesByViewKey,
       data.list.workspaceSortSupported,
