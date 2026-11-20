@@ -14,6 +14,7 @@ import {
 import {
   buildSidebarProjection,
   buildSidebarShortcutsProjection,
+  collectProjectListOrderKeys,
   collectVisibleKeys,
   NO_PROJECT_GROUP_KEY,
   PINNED_EXPAND_KEY,
@@ -1025,5 +1026,73 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       expect(secondProjection).toBe(firstProjection);
       expect(secondProjection.sections).toBe(firstProjection.sections);
     });
+  });
+});
+
+describe("sidebar folders in the projection", () => {
+  function folderInput() {
+    const loose = makeWorkspace("loose", "done", [], "loose");
+    const first = makeWorkspace("first", "done", [], "first");
+    const inside = makeWorkspace("inside", "done", [], "inside");
+    return baseInput({
+      projects: [
+        makeProject([inside.placement], "inside"),
+        makeProject([loose.placement], "loose"),
+        makeProject([first.placement], "first"),
+      ],
+      pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+      workspaceEntriesByKey: new Map([
+        [loose.entry.workspaceKey, loose.entry],
+        [first.entry.workspaceKey, first.entry],
+        [inside.entry.workspaceKey, inside.entry],
+      ]),
+      folderIdByProjectKey: { inside: "workers", first: "workers" },
+    });
+  }
+
+  it("walks folders as the list shows them and skips a folded folder's workspaces", () => {
+    const input = folderInput();
+    const open = { ...input, folders: [{ id: "workers", name: "Workers", collapsed: false }] };
+    const folded = { ...input, folders: [{ id: "workers", name: "Workers", collapsed: true }] };
+    for (const build of [
+      (value: ProjectionInput) => buildSidebarProjection(value).shortcuts,
+      (value: ProjectionInput) => buildSidebarShortcutsProjection(value).shortcuts,
+    ]) {
+      expect(build(open).shortcutTargets.map((target) => target.workspaceId)).toEqual([
+        "inside",
+        "first",
+        "loose",
+      ]);
+      expect(build(folded).shortcutTargets.map((target) => target.workspaceId)).toEqual(["loose"]);
+    }
+  });
+
+  it("stands a folder where its first project stands, holding its projects when open", () => {
+    const input = folderInput();
+    const open = buildSidebarProjection({
+      ...input,
+      folders: [{ id: "workers", name: "Workers", collapsed: false }],
+    });
+    const list = childSectionsOf(findSection(open.sections, "section:workspaces"));
+    expect(sectionKeys(list)).toEqual(["folder:workers", "project:loose"]);
+    expect(list[0]?.memberOrderKeys).toEqual(["inside", "first"]);
+    expect(list[0]?.header?.testID).toBe("sidebar-folder-row-workers");
+    expect(sectionKeys(childSectionsOf(list[0]))).toEqual(["project:inside", "project:first"]);
+    expect(collectProjectListOrderKeys(open.sections)).toEqual(["inside", "first", "loose"]);
+    expect(
+      collectProjectListOrderKeys(open.sections, {
+        folderId: "workers",
+        keys: ["first", "inside"],
+      }),
+    ).toEqual(["first", "inside", "loose"]);
+
+    const folded = buildSidebarProjection({
+      ...input,
+      folders: [{ id: "workers", name: "Workers", collapsed: true }],
+    });
+    const foldedList = childSectionsOf(findSection(folded.sections, "section:workspaces"));
+    expect(childSectionsOf(foldedList[0])).toEqual([]);
+    expect(collectVisibleKeys(folded.sections, null).map(workspaceIdFromKey)).toEqual(["loose"]);
+    expect(collectProjectListOrderKeys(folded.sections)).toEqual(["inside", "first", "loose"]);
   });
 });
