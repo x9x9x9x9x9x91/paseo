@@ -186,12 +186,13 @@ function useSidebarListFolderActions(
       toggleLandingFolder: (folderId) => {
         const store = useSidebarFoldersStore.getState();
         if (store.landingFolderId === folderId) {
-          store.setLandingFolder(null, []);
+          store.setLandingFolder(null, [], []);
           return;
         }
         store.setLandingFolder(
           folderId,
           allProjects().map((project) => project.viewKey),
+          stores.displayStore.getSnapshot().hydratedServerIds,
         );
       },
       folderIdOf: (projectKey) =>
