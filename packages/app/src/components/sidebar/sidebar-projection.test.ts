@@ -192,6 +192,7 @@ describe("buildSidebarProjection", () => {
       { serverId: "srv", workspaceId: "unpinned" },
     ]);
   });
+
   // The open workspace's row stays under a folded header, but like every row a fold hides, it
   // takes no number: Cmd+1 to 9 walk the rows of open containers only.
   for (const groupMode of ["project", "status", "none"] as const) {
@@ -354,5 +355,42 @@ describe("buildSidebarProjection", () => {
       expect(structural.projectIconTargets).toHaveLength(1);
       expect(structural.projectIconTargets[0]?.projectViewKey).toBe("project");
     });
+  });
+
+  it("walks folders as the list shows them and skips a folded folder's workspaces", () => {
+    const loose = makeWorkspace("loose", "done", [], "loose");
+    const first = makeWorkspace("first", "done", [], "first");
+    const inside = makeWorkspace("inside", "done", [], "inside");
+    const input = {
+      ...projectionInput(),
+      projects: [
+        makeProject([inside.placement], "inside"),
+        makeProject([loose.placement], "loose"),
+        makeProject([first.placement], "first"),
+      ],
+      pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+      workspaceEntriesByKey: new Map([
+        [loose.entry.workspaceKey, loose.entry],
+        [first.entry.workspaceKey, first.entry],
+        [inside.entry.workspaceKey, inside.entry],
+      ]),
+      folderIdByProjectKey: { inside: "workers", first: "workers" },
+    };
+    const open = buildSidebarProjection({
+      ...input,
+      folders: [{ id: "workers", name: "Workers", collapsed: false }],
+    });
+    expect(open.shortcutModel.shortcutTargets.map((target) => target.workspaceId)).toEqual([
+      "inside",
+      "first",
+      "loose",
+    ]);
+    const folded = buildSidebarProjection({
+      ...input,
+      folders: [{ id: "workers", name: "Workers", collapsed: true }],
+    });
+    expect(folded.shortcutModel.shortcutTargets.map((target) => target.workspaceId)).toEqual([
+      "loose",
+    ]);
   });
 });
