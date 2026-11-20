@@ -3,6 +3,7 @@ import type { AttachmentMetadata, AttachmentStore, SaveAttachmentInput } from "@
 import { __setAttachmentStoreForTests } from "./store";
 import { FileUploadTooLargeError, RELAY_UPLOAD_MAX_BYTES } from "./upload-limit";
 import {
+  __resetRecentlyPersistedForTests,
   encodeAttachmentsForSend,
   garbageCollectAttachments,
   holdSavedAttachments,
@@ -63,6 +64,7 @@ function createRecordingStore(): AttachmentStore & {
 describe("attachment service", () => {
   afterEach(() => {
     __setAttachmentStoreForTests(null);
+    __resetRecentlyPersistedForTests();
   });
 
   it.each(["succeeds", "throws"])("releases saved images after a batch %s", async (outcome) => {
