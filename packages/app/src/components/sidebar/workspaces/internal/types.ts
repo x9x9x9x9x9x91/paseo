@@ -14,6 +14,7 @@ import type {
   SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import type { HostBadgeModel } from "@/hosts/appearance";
+import type { SidebarFolder } from "@/stores/sidebar-folders-store";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import type { SidebarProjectHostTarget } from "@/utils/sidebar-project-row-model";
 import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
@@ -23,13 +24,16 @@ export type WorkspaceRef = Pick<SidebarWorkspaceEntry, "serverId" | "workspaceId
 export type Fold =
   | { kind: "pinned" | "workspaces" }
   | { kind: "project"; viewKey: string }
-  | { kind: "group"; key: string };
+  | { kind: "group"; key: string }
+  | { kind: "folder"; folderId: string };
 
 export type RowOrder = { kind: "pins" } | { kind: "workspaces"; viewKey: string };
 
-export interface SectionOrder {
-  kind: "projects";
-}
+/**
+ * `projects` is the project list, folders among its projects; `folderProjects` is the projects
+ * inside one open folder, which drag among themselves. Both persist as the project order.
+ */
+export type SectionOrder = { kind: "projects" } | { kind: "folderProjects"; folderId: string };
 
 export type CreateTarget =
   | {
@@ -54,7 +58,8 @@ export type CreateTarget =
 export type Mark =
   | { kind: "icon"; viewKey: string; uri: string | null; status: SidebarStateBucket | null }
   | { kind: "bucket"; bucket: StatusBucket }
-  | { kind: "folder" };
+  | { kind: "folder" }
+  | { kind: "projectFolder"; open: boolean };
 
 export type ProjectHeaderMenu = Pick<SidebarProjectEntry, "viewKey" | "hosts" | "projectName">;
 
@@ -71,6 +76,8 @@ export interface Header {
   displayMenu: boolean;
   create: CreateTarget | null;
   menu: ProjectHeaderMenu | null;
+  /** A sidebar folder's header: right-click renames or removes the folder (ALM-5044). */
+  folder?: SidebarFolder;
   testID: string;
   inlineChevronTestID?: string;
 }
@@ -113,6 +120,11 @@ export interface SidebarSection {
   rows: SectionRowVisibility | null;
   body: readonly Block[];
   layout: "section" | "group";
+  /**
+   * A folder's projects, as order keys, in the order the list shows them: a dragged folder
+   * carries them, folded or open.
+   */
+  memberOrderKeys?: readonly string[];
   bodySpacing?: SectionBodySpacing;
   accessibilityLabel?: string;
   testID?: string;
@@ -145,6 +157,9 @@ export interface SidebarProjectionInput {
   workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+  /** Project mode's folders: the list and the shortcuts show the projects as the folders hold them. */
+  folders?: readonly SidebarFolder[];
+  folderIdByProjectKey?: Readonly<Record<string, string>>;
   t: TFunction;
 }
 
