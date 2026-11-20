@@ -1,6 +1,7 @@
 import {
   projectOrderGroupedByFolder,
   projectOrderWithListOrder,
+  projectKeysWithProjectsInFolder,
 } from "@/components/sidebar/sidebar-folders";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarFoldersStore } from "@/stores/sidebar-folders-store";
@@ -93,6 +94,30 @@ export function regroupProjectOrder(): boolean {
       order: useSidebarOrderStore.getState().getProjectOrder(),
       folders: folderState.folders,
       folderIdByProjectKey: folderState.folderIdByProjectKey,
+    }),
+  );
+}
+
+/**
+ * Runs `change`, a folder store change that puts projects into `folderId`, then takes the
+ * projects it moved to the folder's end in the project order, as a move from a project's menu
+ * does, so the folder keeps its place (ALM-5108).
+ */
+export function moveProjectsIntoFolderWithOrder(folderId: string, change: () => void): void {
+  const before = useSidebarFoldersStore.getState();
+  change();
+  const after = useSidebarFoldersStore.getState();
+  if (after === before) return;
+  const movingKeys = Object.entries(after.folderIdByProjectKey)
+    .filter(([key, id]) => id === folderId && before.folderIdByProjectKey[key] !== id)
+    .map(([key]) => key);
+  if (movingKeys.length === 0) return;
+  setProjectOrderIfChanged(
+    projectKeysWithProjectsInFolder({
+      projectKeys: useSidebarOrderStore.getState().getProjectOrder(),
+      folderIdByProjectKey: before.folderIdByProjectKey,
+      movingKeys,
+      folderId,
     }),
   );
 }
