@@ -118,7 +118,9 @@ function areFoldsEqual(a: Fold, b: Fold): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === "project" && b.kind === "project") return a.viewKey === b.viewKey;
   if (a.kind === "group" && b.kind === "group") return a.key === b.key;
-  if (a.kind === "folder" && b.kind === "folder") return a.folderId === b.folderId;
+  if (a.kind === "folder" && b.kind === "folder") {
+    return a.folderId === b.folderId && a.filterKey === b.filterKey;
+  }
   return true;
 }
 
@@ -1264,7 +1266,7 @@ function groupProjectSectionsIntoFolders(args: {
         title: folder.name,
         label: folder.name,
         mark: { kind: "projectFolder", open: !folder.collapsed },
-        fold: { kind: "folder", folderId: folder.id },
+        fold: { kind: "folder", folderId: folder.id, filterKey: input.projectFilterKey ?? "" },
         collapsed: folder.collapsed,
         chevron: "adaptive",
         displayMenu: false,
@@ -1300,30 +1302,26 @@ export function collectProjectListOrderKeys(
   for (const section of sections) {
     for (const block of section.body) {
       if (block.kind !== "sections" || block.order?.kind !== "projects") continue;
-      return block.items.flatMap((item): string[] => {
-        if (!item.memberOrderKeys) return item.orderKey ? [item.orderKey] : [];
-        const fold = item.header?.fold;
-        const isReordered =
-          fold?.kind === "folder" && fold.folderId === reorderedFolder?.folderId;
-        if (reorderedFolder && isReordered) return [...reorderedFolder.keys];
-        return [...item.memberOrderKeys];
-      });
+      const keys: string[] = [];
+      for (const item of block.items) {
+        keys.push(...projectListItemOrderKeys(item, reorderedFolder));
+      }
+      return keys;
     }
   }
   return [];
 }
 
-/** The ids of the folders that have a row in the project list. */
-export function collectListedFolderIds(sections: readonly SidebarSection[]): string[] {
-  for (const section of sections) {
-    for (const block of section.body) {
-      if (block.kind !== "sections" || block.order?.kind !== "projects") continue;
-      return block.items.flatMap((item) =>
-        item.header?.fold.kind === "folder" ? [item.header.fold.folderId] : [],
-      );
-    }
+function projectListItemOrderKeys(
+  item: SidebarSection,
+  reorderedFolder?: { folderId: string; keys: readonly string[] },
+): readonly string[] {
+  if (!item.memberOrderKeys) {
+    return item.orderKey ? [item.orderKey] : [];
   }
-  return [];
+  const fold = item.header?.fold;
+  const isReordered = fold?.kind === "folder" && fold.folderId === reorderedFolder?.folderId;
+  return reorderedFolder && isReordered ? reorderedFolder.keys : item.memberOrderKeys;
 }
 
 function buildStatusGroupSection(args: {
