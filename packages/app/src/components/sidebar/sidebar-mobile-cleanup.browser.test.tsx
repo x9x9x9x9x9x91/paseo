@@ -156,6 +156,7 @@ function SidebarListHarness() {
       projects={model.projects}
       hasProjectsBeforeFilter={model.hasProjectsBeforeFilter}
       hasActiveProjectFilter={model.resolvedProjectFilters.length > 0}
+      projectFilterKey={model.projectFilterKey}
       entriesStore={model.entriesStore}
       workspaceEntriesByKey={model.workspaceEntriesByKey}
       collapsedProjectKeys={model.collapsedProjectKeys}
