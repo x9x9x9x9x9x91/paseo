@@ -9,12 +9,27 @@ import {
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
 import { registerSidebarVisibleWorkspaceKeysReader } from "@/sidebar-selection";
-import { persistRowReorder, persistSectionReorder, toggleSidebarFold } from "./actions";
+import {
+  SidebarFolderActionsProvider,
+  type SidebarFolderActions,
+} from "@/components/sidebar/sidebar-folder-menu";
+import { projectKeysWithProjectInFolder } from "@/components/sidebar/sidebar-folders";
+import { useSidebarFoldersStore } from "@/stores/sidebar-folders-store";
+import {
+  persistProjectOrder,
+  persistRowReorder,
+  persistSectionReorder,
+  toggleSidebarFold,
+} from "./actions";
 import { useSidebarModelStores, useSidebarVisualSnapshot } from "./model-provider";
-import { collectVisibleKeys } from "./projection";
+import {
+  collectListedFolderIds,
+  collectProjectListOrderKeys,
+  collectVisibleKeys,
+} from "./projection";
 import { SidebarSectionView, type SidebarSectionCallbacks } from "./sidebar-section";
 import { SidebarWorkspaceSwitchProvider } from "./sidebar-workspace-switch-context";
-import type { Fold, RowOrder, SectionOrder } from "./types";
+import type { Fold, RowOrder, SectionOrder, SidebarSection } from "./types";
 
 export interface SidebarWorkspaceListProps {
   /** Called before navigating to a new-workspace creation route (never for workspace switching). */
@@ -71,9 +86,24 @@ export function SidebarWorkspaceList({
     persistRowReorder(order, reorderedVisibleKeys);
   }, []);
 
-  const onReorderSections = useCallback((order: SectionOrder, reorderedVisibleKeys: string[]) => {
-    persistSectionReorder(order, reorderedVisibleKeys);
-  }, []);
+  const onReorderSections = useCallback(
+    (order: SectionOrder, reorderedVisibleKeys: string[]) => {
+      if (order.kind === "folderProjects") {
+        // Inside an open folder the projects drag among themselves; the list around it stays.
+        persistProjectOrder(
+          collectProjectListOrderKeys(stores.visualStore.getSnapshot().projection.sections, {
+            folderId: order.folderId,
+            keys: reorderedVisibleKeys,
+          }),
+        );
+        return;
+      }
+      persistSectionReorder(order, reorderedVisibleKeys);
+    },
+    [stores],
+  );
+
+  const folderActions = useSidebarListFolderActions(stores, projection.sections);
 
   const callbacks = useMemo<SidebarSectionCallbacks>(
     () => ({
@@ -104,24 +134,81 @@ export function SidebarWorkspaceList({
 
   return (
     <SidebarWorkspaceSwitchProvider>
-      <View style={styles.container}>
-        <View style={styles.listArea}>
-          <SidebarListScroll
-            leading={leading}
-            testID={projection.scrollTestID}
-            scrollResetKey={scrollResetVersion}
-          >
-            {projection.sections.map((section) => (
-              <SidebarSectionView key={section.key} section={section} callbacks={callbacks} />
-            ))}
-          </SidebarListScroll>
+      <SidebarFolderActionsProvider value={folderActions}>
+        <View style={styles.container}>
+          <View style={styles.listArea}>
+            <SidebarListScroll
+              leading={leading}
+              testID={projection.scrollTestID}
+              scrollResetKey={scrollResetVersion}
+            >
+              {projection.sections.map((section) => (
+                <SidebarSectionView key={section.key} section={section} callbacks={callbacks} />
+              ))}
+            </SidebarListScroll>
+          </View>
+          <View style={toastAreaStyle} pointerEvents="box-none">
+            <SidebarToastStage />
+          </View>
         </View>
-        <View style={toastAreaStyle} pointerEvents="box-none">
-          <SidebarToastStage />
-        </View>
-      </View>
+      </SidebarFolderActionsProvider>
     </SidebarWorkspaceSwitchProvider>
   );
+}
+
+/**
+ * What the project and folder menus can do with folders (ALM-5044). Every move is a project
+ * order: a project put in a folder joins it at its end, and a removed folder's projects stay
+ * where it stood. The actions read the list at the moment of the click, so the context changes
+ * only when the folders a project can be moved into do, not with every status update.
+ */
+function useSidebarListFolderActions(
+  stores: ReturnType<typeof useSidebarModelStores>,
+  sections: readonly SidebarSection[],
+): SidebarFolderActions {
+  const folders = useSidebarFoldersStore((state) => state.folders);
+  const listedFolderIds = collectListedFolderIds(sections).join("\n");
+  const pickerFolders = useMemo(() => {
+    const listed = new Set(listedFolderIds.split("\n"));
+    return folders.filter((folder) => listed.has(folder.id));
+  }, [folders, listedFolderIds]);
+
+  return useMemo<SidebarFolderActions>(() => {
+    const visibleProjectKeys = () =>
+      collectProjectListOrderKeys(stores.visualStore.getSnapshot().projection.sections);
+    return {
+      folders: pickerFolders,
+      folderIdOf: (projectKey) =>
+        useSidebarFoldersStore.getState().folderIdByProjectKey[projectKey] ?? null,
+      moveProjectToFolder: (projectKey, folderId) => {
+        const store = useSidebarFoldersStore.getState();
+        if ((store.folderIdByProjectKey[projectKey] ?? null) === folderId) return;
+        if (folderId !== null) {
+          persistProjectOrder(
+            projectKeysWithProjectInFolder({
+              projectKeys: visibleProjectKeys(),
+              folderIdByProjectKey: store.folderIdByProjectKey,
+              projectKey,
+              folderId,
+            }),
+          );
+        }
+        store.moveProjectToFolder(projectKey, folderId);
+      },
+      createFolderWithProject: (name, projectKey) => {
+        useSidebarFoldersStore.getState().createFolder(name, projectKey);
+      },
+      renameFolder: (folderId, name) => {
+        useSidebarFoldersStore.getState().renameFolder(folderId, name);
+      },
+      removeFolder: (folderId) => {
+        // The folder's list order is made the project order first, so a member the order had
+        // elsewhere does not land there once it is loose.
+        persistProjectOrder(visibleProjectKeys());
+        useSidebarFoldersStore.getState().removeFolder(folderId);
+      },
+    };
+  }, [pickerFolders, stores]);
 }
 
 const styles = StyleSheet.create({

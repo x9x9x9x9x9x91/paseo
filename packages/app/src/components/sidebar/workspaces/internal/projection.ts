@@ -5,6 +5,10 @@ import {
   resolveSidebarGroupVisibility,
   type SidebarGroupVisibilityPolicy,
 } from "@/components/sidebar/sidebar-group-visibility";
+import {
+  buildSidebarProjectListItems,
+  projectKeysInCollapsedFolders,
+} from "@/components/sidebar/sidebar-folders";
 import { resolveUngroupedSortForHosts } from "@/components/sidebar/sidebar-sort";
 import { buildStatusGroups, type StatusGroup } from "@/hooks/sidebar-status-view-model";
 import { sortUngroupedWorkspaces } from "@/hooks/sidebar-ungrouped-view-model";
@@ -114,6 +118,7 @@ function areFoldsEqual(a: Fold, b: Fold): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === "project" && b.kind === "project") return a.viewKey === b.viewKey;
   if (a.kind === "group" && b.kind === "group") return a.key === b.key;
+  if (a.kind === "folder" && b.kind === "folder") return a.folderId === b.folderId;
   return true;
 }
 
@@ -125,6 +130,9 @@ function areMarksEqual(a: Mark | null, b: Mark | null): boolean {
   }
   if (a.kind === "bucket" && b.kind === "bucket") {
     return a.bucket === b.bucket;
+  }
+  if (a.kind === "projectFolder" && b.kind === "projectFolder") {
+    return a.open === b.open;
   }
   return true;
 }
@@ -211,6 +219,7 @@ function reuseHeader(prev: Header | null | undefined, next: Header | null): Head
     prev.displayMenu === next.displayMenu &&
     prev.testID === next.testID &&
     prev.inlineChevronTestID === next.inlineChevronTestID &&
+    prev.folder === next.folder &&
     areFoldsEqual(prev.fold, next.fold) &&
     areMarksEqual(prev.mark, next.mark) &&
     areCreateTargetsEqual(prev.create, next.create) &&
@@ -231,6 +240,9 @@ function areRowOrdersEqual(a: RowOrder | null, b: RowOrder | null): boolean {
 function areSectionOrdersEqual(a: SectionOrder | null, b: SectionOrder | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
+  if (a.kind === "folderProjects" && b.kind === "folderProjects") {
+    return a.folderId === b.folderId;
+  }
   return a.kind === b.kind;
 }
 
@@ -241,6 +253,15 @@ function areArraysShallowEqual<T>(a: readonly T[], b: readonly T[]): boolean {
     if (a[i] !== b[i]) return false;
   }
   return true;
+}
+
+function areOptionalKeysEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return areArraysShallowEqual(a, b);
 }
 
 function reuseBlock(prev: Block | undefined, next: Block): Block {
@@ -343,6 +364,7 @@ function reuseSection(reuse: ProjectionReuseIndex, next: SidebarSection): Sideba
     prev.rows === rows &&
     prev.body === body &&
     prev.layout === next.layout &&
+    areOptionalKeysEqual(prev.memberOrderKeys, next.memberOrderKeys) &&
     areBodySpacingsEqual(prev.bodySpacing, next.bodySpacing) &&
     prev.accessibilityLabel === next.accessibilityLabel &&
     prev.testID === next.testID
@@ -469,11 +491,23 @@ function computeShortcutModel(
             collapsed: input.collapsedWorkspaceGroupKeys.has(NO_PROJECT_GROUP_KEY),
           });
         }
-        for (const project of pinnedGroups.unpinnedProjects) {
-          sections.push({
-            workspaces: project.workspaces,
-            collapsed: input.collapsedProjectKeys.has(project.viewKey),
-          });
+        // A folded folder hides its projects' workspaces as a folded project does, so the
+        // shortcuts skip them; an open one lists its projects where the folder stands (ALM-5044).
+        const listItems = buildSidebarProjectListItems({
+          projects: pinnedGroups.unpinnedProjects,
+          folders: input.folders ?? [],
+          folderIdByProjectKey: input.folderIdByProjectKey ?? {},
+        });
+        const inCollapsedFolder = projectKeysInCollapsedFolders(listItems);
+        for (const item of listItems) {
+          for (const project of item.kind === "project" ? [item.project] : item.projects) {
+            sections.push({
+              workspaces: project.workspaces,
+              collapsed:
+                input.collapsedProjectKeys.has(project.viewKey) ||
+                inCollapsedFolder.has(project.viewKey),
+            });
+          }
         }
         break;
       }
@@ -1173,14 +1207,123 @@ function buildProjectModeBody(args: {
     });
   });
 
+  const listSections = groupProjectSectionsIntoFolders({
+    input,
+    reuse,
+    unpinnedProjects,
+    projectSections,
+  });
+
   blocks.push({
     kind: "sections",
-    items: projectSections.length > 0 ? projectSections : EMPTY_SECTIONS,
+    items: listSections.length > 0 ? listSections : EMPTY_SECTIONS,
     order: { kind: "projects" },
     testID: "sidebar-project-list",
   });
 
   return blocks;
+}
+
+/**
+ * Folders sit one level above projects (ALM-5044). Each folder stands where its first project
+ * stands in the project order and holds its projects; a folded one shows none of them, and its
+ * row shows no status of theirs. A folder none of whose projects is listed shows nothing.
+ */
+function groupProjectSectionsIntoFolders(args: {
+  input: ProjectionInput;
+  reuse: ProjectionReuseIndex;
+  unpinnedProjects: readonly SidebarProjectEntry[];
+  projectSections: readonly SidebarSection[];
+}): SidebarSection[] {
+  const { input, reuse, unpinnedProjects, projectSections } = args;
+  const folders = input.folders ?? [];
+  if (folders.length === 0) return [...projectSections];
+  const sectionByViewKey = new Map<string, SidebarSection>();
+  unpinnedProjects.forEach((project, index) => {
+    sectionByViewKey.set(project.viewKey, projectSections[index]!);
+  });
+  const listItems = buildSidebarProjectListItems({
+    projects: unpinnedProjects,
+    folders,
+    folderIdByProjectKey: input.folderIdByProjectKey ?? {},
+  });
+  return listItems.map((item) => {
+    if (item.kind === "project") return sectionByViewKey.get(item.project.viewKey)!;
+    const { folder } = item;
+    const memberSections = item.projects.map((project) => sectionByViewKey.get(project.viewKey)!);
+    return reuseSection(reuse, {
+      key: `folder:${folder.id}`,
+      orderKey: item.key,
+      expandKey: null,
+      layout: "group",
+      memberOrderKeys: item.projects.map((project) => project.viewKey),
+      accessibilityLabel: folder.name,
+      testID: `sidebar-folder-${folder.id}`,
+      header: {
+        level: "group",
+        title: folder.name,
+        label: folder.name,
+        mark: { kind: "projectFolder", open: !folder.collapsed },
+        fold: { kind: "folder", folderId: folder.id },
+        collapsed: folder.collapsed,
+        chevron: "adaptive",
+        displayMenu: false,
+        create: null,
+        menu: null,
+        folder,
+        testID: `sidebar-folder-row-${folder.id}`,
+      },
+      rows: null,
+      body: folder.collapsed
+        ? EMPTY_BLOCKS
+        : [
+            {
+              kind: "sections",
+              items: memberSections,
+              order: { kind: "folderProjects", folderId: folder.id },
+              testID: `sidebar-folder-projects-${folder.id}`,
+            },
+          ],
+    });
+  });
+}
+
+/**
+ * The project list's project order as the sidebar shows it, each folder's projects in its place,
+ * folded or open. Empty when the projection has no project list (the status grouping).
+ * `reorderedFolder` puts one folder's projects in the order they were just dragged into.
+ */
+export function collectProjectListOrderKeys(
+  sections: readonly SidebarSection[],
+  reorderedFolder?: { folderId: string; keys: readonly string[] },
+): string[] {
+  for (const section of sections) {
+    for (const block of section.body) {
+      if (block.kind !== "sections" || block.order?.kind !== "projects") continue;
+      return block.items.flatMap((item): string[] => {
+        if (!item.memberOrderKeys) return item.orderKey ? [item.orderKey] : [];
+        const fold = item.header?.fold;
+        const isReordered =
+          fold?.kind === "folder" && fold.folderId === reorderedFolder?.folderId;
+        if (reorderedFolder && isReordered) return [...reorderedFolder.keys];
+        return [...item.memberOrderKeys];
+      });
+    }
+  }
+  return [];
+}
+
+/** The ids of the folders that have a row in the project list. */
+export function collectListedFolderIds(sections: readonly SidebarSection[]): string[] {
+  for (const section of sections) {
+    for (const block of section.body) {
+      if (block.kind !== "sections" || block.order?.kind !== "projects") continue;
+      return block.items.flatMap((item) =>
+        item.header?.fold.kind === "folder" ? [item.header.fold.folderId] : [],
+      );
+    }
+  }
+  return [];
 }
 
 function buildStatusGroupSection(args: {
