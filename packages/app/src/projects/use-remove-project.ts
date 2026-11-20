@@ -327,6 +327,10 @@ async function runProjectRemovalFlow(input: {
 
   setRemoving(true);
   const readiness = getCurrentProjectRemoveReadiness({ hosts });
+  if (readiness.kind === "host_disconnected") {
+    showError(t("sidebar.project.toasts.hostDisconnected"));
+    return "failed";
+  }
   if (readiness.kind === "needs_host_update") {
     showError(t("sidebar.project.toasts.updateHostToRemove"));
     return "failed";
