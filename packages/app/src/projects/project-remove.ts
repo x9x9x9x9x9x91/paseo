@@ -4,6 +4,7 @@ import {
 } from "@getpaseo/client/internal/daemon-client";
 import type { ProjectRemoveBlockedWorkspace } from "@getpaseo/protocol/messages";
 import { selectHostFeature } from "@/runtime/host-features";
+import { getHostRuntimeStore, isHostRuntimeConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 
 interface ProjectRemoveHost {
@@ -29,6 +30,7 @@ export interface ProjectRemoveBlockedHost {
 
 export type ProjectRemoveReadiness =
   | { kind: "ready"; targets: ProjectRemoveTarget[] }
+  | { kind: "host_disconnected"; serverIds: string[] }
   | { kind: "needs_host_update"; serverIds: string[] };
 
 export type ProjectRemoveOutcome =
@@ -39,14 +41,26 @@ export type ProjectRemoveOutcome =
 
 type ProjectRemoveClient = Pick<DaemonClient, "removeProject">;
 
+/**
+ * Whether every host of the project can remove it. A host that is not connected is reported as
+ * such before any feature check, since an offline host sends no server info and would otherwise
+ * read as one too old to remove projects (ALM-5042). With hosts of both kinds, the disconnected
+ * ones are reported first.
+ */
 export function getProjectRemoveReadiness(input: {
   project: ProjectRemoveProject;
+  isHostConnected: (serverId: string) => boolean;
   supportsProjectRemove: (serverId: string) => boolean;
 }): ProjectRemoveReadiness {
+  const disconnectedServerIds: string[] = [];
   const unsupportedServerIds: string[] = [];
   const targets: ProjectRemoveTarget[] = [];
 
   for (const host of input.project.hosts) {
+    if (!input.isHostConnected(host.serverId)) {
+      disconnectedServerIds.push(host.serverId);
+      continue;
+    }
     if (!input.supportsProjectRemove(host.serverId)) {
       unsupportedServerIds.push(host.serverId);
       continue;
@@ -57,6 +71,10 @@ export function getProjectRemoveReadiness(input: {
     });
   }
 
+  if (disconnectedServerIds.length > 0) {
+    return { kind: "host_disconnected", serverIds: disconnectedServerIds };
+  }
+
   if (unsupportedServerIds.length > 0) {
     return { kind: "needs_host_update", serverIds: unsupportedServerIds };
   }
@@ -64,12 +82,17 @@ export function getProjectRemoveReadiness(input: {
   return { kind: "ready", targets };
 }
 
+/** A host counts as connected when it is online and has sent its server info. */
 export function getCurrentProjectRemoveReadiness(
   project: ProjectRemoveProject,
 ): ProjectRemoveReadiness {
   const sessionState = useSessionStore.getState();
+  const hostRuntime = getHostRuntimeStore();
   return getProjectRemoveReadiness({
     project,
+    isHostConnected: (serverId) =>
+      isHostRuntimeConnected(hostRuntime.getSnapshot(serverId)) &&
+      sessionState.sessions[serverId]?.serverInfo != null,
     supportsProjectRemove: (serverId) => selectHostFeature(sessionState, serverId, "projectRemove"),
   });
 }
