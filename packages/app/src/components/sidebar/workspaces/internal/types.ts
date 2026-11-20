@@ -25,7 +25,8 @@ export type Fold =
   | { kind: "pinned" | "workspaces" }
   | { kind: "project"; viewKey: string }
   | { kind: "group"; key: string }
-  | { kind: "folder"; folderId: string };
+  /** `filterKey` is the project filter the fold is made under, empty for none (ALM-5054). */
+  | { kind: "folder"; folderId: string; filterKey: string };
 
 export type RowOrder = { kind: "pins" } | { kind: "workspaces"; viewKey: string };
 
@@ -160,6 +161,8 @@ export interface SidebarProjectionInput {
   /** Project mode's folders: the list and the shortcuts show the projects as the folders hold them. */
   folders?: readonly SidebarFolder[];
   folderIdByProjectKey?: Readonly<Record<string, string>>;
+  /** Which project filter is on, empty for none: a fold made under it is its own (ALM-5054). */
+  projectFilterKey?: string;
   t: TFunction;
 }
 
