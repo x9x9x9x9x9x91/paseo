@@ -15,21 +15,20 @@ import {
 } from "@/components/sidebar/sidebar-folder-menu";
 import { projectKeysWithProjectInFolder } from "@/components/sidebar/sidebar-folders";
 import { useSidebarFoldersStore } from "@/stores/sidebar-folders-store";
+import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import {
   persistProjectOrder,
   persistRowReorder,
   persistSectionReorder,
+  regroupProjectOrder,
+  setProjectOrderIfChanged,
   toggleSidebarFold,
 } from "./actions";
 import { useSidebarModelStores, useSidebarVisualSnapshot } from "./model-provider";
-import {
-  collectListedFolderIds,
-  collectProjectListOrderKeys,
-  collectVisibleKeys,
-} from "./projection";
+import { collectProjectListOrderKeys, collectVisibleKeys } from "./projection";
 import { SidebarSectionView, type SidebarSectionCallbacks } from "./sidebar-section";
 import { SidebarWorkspaceSwitchProvider } from "./sidebar-workspace-switch-context";
-import type { Fold, RowOrder, SectionOrder, SidebarSection } from "./types";
+import type { Fold, RowOrder, SectionOrder } from "./types";
 
 export interface SidebarWorkspaceListProps {
   /** Called before navigating to a new-workspace creation route (never for workspace switching). */
@@ -103,7 +102,7 @@ export function SidebarWorkspaceList({
     [stores],
   );
 
-  const folderActions = useSidebarListFolderActions(stores, projection.sections);
+  const folderActions = useSidebarListFolderActions(stores);
 
   const callbacks = useMemo<SidebarSectionCallbacks>(
     () => ({
@@ -164,29 +163,25 @@ export function SidebarWorkspaceList({
  */
 function useSidebarListFolderActions(
   stores: ReturnType<typeof useSidebarModelStores>,
-  sections: readonly SidebarSection[],
 ): SidebarFolderActions {
+  // Every folder, a folder a filter hides included: the picker is no list of rows (ALM-5054).
   const folders = useSidebarFoldersStore((state) => state.folders);
-  const listedFolderIds = collectListedFolderIds(sections).join("\n");
-  const pickerFolders = useMemo(() => {
-    const listed = new Set(listedFolderIds.split("\n"));
-    return folders.filter((folder) => listed.has(folder.id));
-  }, [folders, listedFolderIds]);
 
   return useMemo<SidebarFolderActions>(() => {
     const visibleProjectKeys = () =>
       collectProjectListOrderKeys(stores.visualStore.getSnapshot().projection.sections);
     return {
-      folders: pickerFolders,
+      folders,
       folderIdOf: (projectKey) =>
         useSidebarFoldersStore.getState().folderIdByProjectKey[projectKey] ?? null,
       moveProjectToFolder: (projectKey, folderId) => {
         const store = useSidebarFoldersStore.getState();
         if ((store.folderIdByProjectKey[projectKey] ?? null) === folderId) return;
+        // Read on the whole order, so a folder whose projects a filter hides keeps its place.
         if (folderId !== null) {
-          persistProjectOrder(
+          setProjectOrderIfChanged(
             projectKeysWithProjectInFolder({
-              projectKeys: visibleProjectKeys(),
+              projectKeys: useSidebarOrderStore.getState().getProjectOrder(),
               folderIdByProjectKey: store.folderIdByProjectKey,
               projectKey,
               folderId,
@@ -194,21 +189,24 @@ function useSidebarListFolderActions(
           );
         }
         store.moveProjectToFolder(projectKey, folderId);
+        if (folderId === null) regroupProjectOrder();
       },
       createFolderWithProject: (name, projectKey) => {
         useSidebarFoldersStore.getState().createFolder(name, projectKey);
+        regroupProjectOrder();
       },
       renameFolder: (folderId, name) => {
         useSidebarFoldersStore.getState().renameFolder(folderId, name);
       },
       removeFolder: (folderId) => {
-        // The folder's list order is made the project order first, so a member the order had
-        // elsewhere does not land there once it is loose.
+        // The folder's list order is made the project order first, which gathers its projects at
+        // its place, those a filter hides too, so a member the order had elsewhere does not land
+        // there once it is loose.
         persistProjectOrder(visibleProjectKeys());
         useSidebarFoldersStore.getState().removeFolder(folderId);
       },
     };
-  }, [pickerFolders, stores]);
+  }, [folders, stores]);
 }
 
 const styles = StyleSheet.create({

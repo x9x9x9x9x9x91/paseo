@@ -1,3 +1,7 @@
+import {
+  projectOrderGroupedByFolder,
+  projectOrderWithListOrder,
+} from "@/components/sidebar/sidebar-folders";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarFoldersStore } from "@/stores/sidebar-folders-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
@@ -19,9 +23,14 @@ export function toggleSidebarFold(fold: Fold): void {
     case "group":
       collapsed.toggleWorkspaceGroupCollapsed(fold.key);
       break;
-    case "folder":
-      useSidebarFoldersStore.getState().toggleFolderCollapsed(fold.folderId);
+    case "folder": {
+      // Under a project filter a click folds the folder for that filter only, never its saved
+      // fold (ALM-5054).
+      const folders = useSidebarFoldersStore.getState();
+      if (fold.filterKey) folders.toggleFolderFoldUnderFilter(fold.filterKey, fold.folderId);
+      else folders.toggleFolderCollapsed(fold.folderId);
       break;
+    }
   }
 }
 
@@ -54,11 +63,50 @@ export function persistSectionReorder(
   return persistProjectOrder(reorderedVisibleKeys);
 }
 
-/** Persists the project list's visible project order, each folder's projects in its place. */
+/**
+ * Persists the project list's visible project order, each folder's projects in its place. The
+ * list may be narrowed by a filter: its new order is merged into the whole project order place by
+ * place, so a project it hides stays where it stands and a folder takes its hidden projects along
+ * (ALM-5054).
+ */
 export function persistProjectOrder(reorderedVisibleKeys: string[]): boolean {
+  const folderState = useSidebarFoldersStore.getState();
+  return setProjectOrderIfChanged(
+    projectOrderWithListOrder({
+      currentOrder: useSidebarOrderStore.getState().getProjectOrder(),
+      listProjectKeys: reorderedVisibleKeys,
+      folders: folderState.folders,
+      folderIdByProjectKey: folderState.folderIdByProjectKey,
+    }),
+  );
+}
+
+/**
+ * Keeps each folder's projects side by side in the project order. A project taken out of the
+ * middle of a folder, loose or into a new folder, would split that folder in the order, and a
+ * filtered list could then show it elsewhere (ALM-5054).
+ */
+export function regroupProjectOrder(): boolean {
+  const folderState = useSidebarFoldersStore.getState();
+  return setProjectOrderIfChanged(
+    projectOrderGroupedByFolder({
+      order: useSidebarOrderStore.getState().getProjectOrder(),
+      folders: folderState.folders,
+      folderIdByProjectKey: folderState.folderIdByProjectKey,
+    }),
+  );
+}
+
+/** Sets the whole project order unless it is the one already kept. */
+export function setProjectOrderIfChanged(nextProjectOrder: string[]): boolean {
   const orderStore = useSidebarOrderStore.getState();
   const currentOrder = orderStore.getProjectOrder();
-  if (!hasVisibleOrderChanged({ currentOrder, reorderedVisibleKeys })) return false;
-  orderStore.setProjectOrder(mergeWithRemainder({ currentOrder, reorderedVisibleKeys }));
+  if (
+    nextProjectOrder.length === currentOrder.length &&
+    nextProjectOrder.every((key, index) => key === currentOrder[index])
+  ) {
+    return false;
+  }
+  orderStore.setProjectOrder(nextProjectOrder);
   return true;
 }
