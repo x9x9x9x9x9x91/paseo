@@ -17,7 +17,7 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useAppSettings } from "@/hooks/use-settings";
-import { useHostFeature } from "@/runtime/host-features";
+import { useHostFeatureAvailability } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { HostOfflineConnectionBanner } from "@/screens/settings/host-page";
 import { MuteAudioWhileDictatingRow } from "./mute-audio-row";
@@ -49,7 +49,8 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const toast = useToast();
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const supported = useHostFeature(serverId, "speechSettings");
+  // `null` until the host's server info arrives: that wait is a load, not a host to update (ALM-5046).
+  const supported = useHostFeatureAvailability(serverId, "speechSettings");
   const { config, patchConfig } = useDaemonConfig(serverId);
   const { settings: appSettings, updateSettings: updateAppSettings } = useAppSettings();
   const localModels = useLocalSpeechModels(serverId);
@@ -104,7 +105,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const dismissSheet = useCallback(() => setSheet(null), []);
 
   const features = config?.features;
-  if (!features || (isConnected && !supported)) {
+  if (!features || (isConnected && supported !== true)) {
     let unavailableContent: React.ReactNode;
     if (!isConnected) {
       unavailableContent = (
@@ -116,11 +117,12 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
           testID="voice-offline-alert"
         />
       );
-    } else if (!supported) {
+    } else if (supported === false) {
       unavailableContent = (
         <Alert size="md" variant="warning" title={t("settings.voice.updateHost")} />
       );
     } else {
+      // A connected host whose server info has not arrived yet (`null`) is loading, not one to update.
       unavailableContent = (
         <View style={styles.loading}>
           <LoadingSpinner size="large" color={styles.spinnerColor.color} />
