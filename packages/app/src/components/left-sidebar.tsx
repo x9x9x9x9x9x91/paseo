@@ -537,6 +537,7 @@ function SidebarWorkspaceBody({
     hasProjectsBeforeFilter,
     resolvedProjectFilters,
     entriesStore,
+    projectFilterKey,
     workspaceEntriesByKey,
     isInitialLoad,
     isRevalidating,
@@ -587,6 +588,7 @@ function SidebarWorkspaceBody({
             projects={projects}
             hasProjectsBeforeFilter={hasProjectsBeforeFilter}
             hasActiveProjectFilter={resolvedProjectFilters.length > 0}
+            projectFilterKey={projectFilterKey}
             entriesStore={entriesStore}
             workspaceEntriesByKey={workspaceEntriesByKey}
             isRefreshing={isManualRefresh && isRevalidating}
