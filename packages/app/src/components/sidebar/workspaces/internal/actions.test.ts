@@ -77,11 +77,12 @@ describe("sidebar workspaces actions", () => {
     expect(persistSectionReorder({ kind: "projects" }, ["proj:a", "proj:b"])).toBe(false);
     expect(useSidebarOrderStore.getState().projectOrder).toBe(untouched);
 
+    // The listed projects swap places; the hidden one stays where it stands (ALM-5054).
     expect(persistSectionReorder({ kind: "projects" }, ["proj:b", "proj:a"])).toBe(true);
     expect(useSidebarOrderStore.getState().projectOrder).toEqual([
       "proj:b",
-      "proj:a",
       "proj:filtered",
+      "proj:a",
       "proj:c",
     ]);
   });
