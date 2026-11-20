@@ -1,4 +1,4 @@
-import { useHostFeatureAvailabilityMap } from "@/runtime/host-features";
+import { noHostLacksFeature, useHostFeatureAvailabilityMap } from "@/runtime/host-features";
 import { useCallback, useEffect, useMemo } from "react";
 import {
   useSettledCachedDirectoryServerIds,
@@ -114,8 +114,9 @@ export function useSidebarWorkspacesList(options?: {
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const sortSupport = useHostFeatureAvailabilityMap(directoryServerIds, "workspaceSortTimes");
-  // Cached workspaces are visible before their host sends server info.
-  const workspaceSortSupported = ![...sortSupport.values()].includes(false);
+  // Cached workspaces are visible before their host sends server info, and a host that has not
+  // connected yet does not hold back sorting for the others (ALM-5046).
+  const workspaceSortSupported = noHostLacksFeature(sortSupport.values());
   const projectSort = resolveProjectSort(workspaceSort);
   const sort =
     groupMode === "project" && (projectSort === "manual" || workspaceSortSupported)
