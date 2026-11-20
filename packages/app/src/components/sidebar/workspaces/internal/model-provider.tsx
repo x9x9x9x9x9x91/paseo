@@ -308,8 +308,11 @@ export interface SidebarDisplayModel {
    * narrowing the filter deletes the rows that would undo it.
    */
   allProjects: SidebarProjectEntry[];
-  /** The hosts whose projects the host itself has listed, as a landing tick records (ALM-5148). */
-  hydratedServerIds: string[];
+  /**
+   * The hosts whose projects a full listing has committed, as a landing tick records (ALM-5148).
+   * Adding one project before that listing does not count (ALM-5149).
+   */
+  listedServerIds: string[];
   /** The project filter as it is actually being applied — see `resolveActiveProjectFilters`. */
   resolvedProjectFilters: readonly string[];
   resolvedLabelFilter: SidebarLabelFilter;
@@ -383,7 +386,7 @@ function createSidebarModelStores(): SidebarModelStores {
     }),
     displayStore: new ExternalValueStore<SidebarDisplayModel>({
       allProjects: EMPTY_PROJECTS,
-      hydratedServerIds: EMPTY_SERVER_IDS,
+      listedServerIds: EMPTY_SERVER_IDS,
       resolvedProjectFilters: EMPTY_STRINGS,
       resolvedLabelFilter: { labels: [] },
       workspaceSortSupported: true,
@@ -410,7 +413,7 @@ function createSidebarModelStores(): SidebarModelStores {
 function areDisplayModelsEqual(a: SidebarDisplayModel, b: SidebarDisplayModel): boolean {
   if (
     a.allProjects !== b.allProjects ||
-    a.hydratedServerIds !== b.hydratedServerIds ||
+    a.listedServerIds !== b.listedServerIds ||
     a.workspaceSortSupported !== b.workspaceSortSupported ||
     a.resolvedLabelFilter !== b.resolvedLabelFilter ||
     a.resolvedProjectFilters.length !== b.resolvedProjectFilters.length
@@ -478,11 +481,11 @@ function useSidebarFilteredData(options: {
   useEffect(() => {
     if (!landingActive || landingFolderId === null) return;
     const projects = list.projects;
-    const listedServerIds = list.hydratedServerIds;
+    const listedServerIds = list.listedServerIds;
     moveProjectsIntoFolderWithOrder(landingFolderId, () =>
       useSidebarFoldersStore.getState().landNewProjects(projects, listedServerIds),
     );
-  }, [landingActive, landingFolderId, list.projects, list.hydratedServerIds]);
+  }, [landingActive, landingFolderId, list.projects, list.listedServerIds]);
 
   const hasActiveHostFilter = hostFilters.length > 0;
   const resolvedProjectFilters = useMemo(
@@ -895,7 +898,7 @@ function SidebarVisualProducerCore({
     stores.displayStore.publish(
       {
         allProjects: data.list.projects,
-        hydratedServerIds: data.list.hydratedServerIds,
+        listedServerIds: data.list.listedServerIds,
         resolvedLabelFilter: data.resolvedLabelFilter,
         resolvedProjectFilters: data.resolvedProjectFilters,
         workspaceSortSupported: data.list.workspaceSortSupported,
