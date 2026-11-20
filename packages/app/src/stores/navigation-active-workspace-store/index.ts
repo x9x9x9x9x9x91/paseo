@@ -16,7 +16,10 @@ import {
   type NavigateToWorkspaceInput,
 } from "./navigation";
 import { useSessionStore } from "@/stores/session-store";
-import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import {
+  isWorkspaceLayoutRestored,
+  useWorkspaceLayoutStore,
+} from "@/stores/workspace-layout-store";
 import { stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit } from "@/utils/host-route-browser";
 import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
 import { clearSettingsSidebarVisit } from "@/navigation/settings-presentation/session";
@@ -83,7 +86,7 @@ function navigateDeps(): NavigateToWorkspaceDeps {
     },
     openFirstVisitTabs,
     getSessionWorkspaces: (serverId) => useSessionStore.getState().sessions[serverId]?.workspaces,
-    isWorkspaceLayoutHydrated: () => useWorkspaceLayoutStore.persist.hasHydrated(),
+    isWorkspaceLayoutHydrated: isWorkspaceLayoutRestored,
     deferOpenTab: (input) => useWorkspaceLayoutStore.getState().deferOpenTab(input),
     openTab: (input) => useWorkspaceLayoutStore.getState().openTab(input),
     navigateToRoute: (route) => {

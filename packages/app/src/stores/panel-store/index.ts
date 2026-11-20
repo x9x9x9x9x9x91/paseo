@@ -27,6 +27,11 @@ import {
 import { isWeb } from "@/constants/platform";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import type { WorkspaceRef } from "@/workspace/ref";
+import {
+  followOtherWindowsWritesByKey,
+  mergeFollowedEntries,
+  type OtherWindowsWrites,
+} from "@/storage/follow-other-windows";
 export { selectPresentedMobilePanel } from "./state";
 export type {
   DesktopSidebarState,
@@ -183,8 +188,20 @@ function dockAgentListPatch(state: PanelState): Pick<PanelState, "desktop" | "mo
   };
 }
 
+/**
+ * The per-workspace file tree folds, which follow other app windows' writes workspace by
+ * workspace.
+ */
+const FOLLOWED_WORKSPACE_MAPS = [
+  "expandedPathsByWorkspace",
+  "diffCollapsedFoldersByWorkspace",
+  "collapsedFilePathsByWorkspace",
+] as const;
+
 export function createPanelStore(storage: StateStorage = AsyncStorage) {
-  return create<PanelState>()(
+  let otherWindowsPanelWrites: OtherWindowsWrites | null = null;
+  let panelStateRestored = false;
+  const store = create<PanelState>()(
     persist(
       (set, get) => ({
         // Mobile always starts at agent view
@@ -355,10 +372,39 @@ export function createPanelStore(storage: StateStorage = AsyncStorage) {
           skipUnchanged: true,
         }),
         migrate: (persistedState, version) => migratePanelState(persistedState, version),
+        // The folds of a workspace follow another window's change to them, so neither window puts
+        // back the other's (ALM-5115). The rest is how this window is laid out (its sidebar, widths,
+        // the explorer's sort), kept per window while it is open; the next start opens with the
+        // window that changed it last, as the sidebar's view prefs do (ALM-5121).
+        // Set after the first read, a failed one too, so a later follow merges key by key.
+        onRehydrateStorage: () => () => {
+          panelStateRestored = true;
+        },
+        merge: (persistedState, currentState) => {
+          const stored = persistedState as Partial<PanelState> | undefined;
+          const before = otherWindowsPanelWrites?.takeStateBefore();
+          if (!before || !stored) return { ...currentState, ...stored };
+          const next = { ...currentState };
+          for (const map of FOLLOWED_WORKSPACE_MAPS) {
+            next[map] = mergeFollowedEntries({
+              before: before[map],
+              storedRaw: stored[map],
+              stored: stored[map] ?? {},
+              local: currentState[map],
+            });
+          }
+          return next;
+        },
         partialize: createPersistedStateProjection(),
       },
     ),
   );
+  otherWindowsPanelWrites = followOtherWindowsWritesByKey(
+    store,
+    undefined,
+    () => panelStateRestored,
+  );
+  return store;
 }
 
 export const usePanelStore = createPanelStore();
