@@ -134,6 +134,8 @@ export interface SidebarDisplayModel {
    * narrowing the filter deletes the rows that would undo it.
    */
   allProjects: SidebarProjectEntry[];
+  /** The hosts whose projects the host itself has listed, as a landing tick records (ALM-5148). */
+  hydratedServerIds: string[];
   /** The project filter as it is actually being applied — see `resolveActiveProjectFilters`. */
   resolvedProjectFilters: readonly string[];
   workspaceSortSupported: boolean;
@@ -225,14 +227,16 @@ export function SidebarModelProvider({
   const folderIdByProjectKey = useSidebarFoldersStore((state) => state.folderIdByProjectKey);
   const landingFolderId = useSidebarFoldersStore((state) => state.landingFolderId);
   // A project that appears while a folder is ticked "New projects land here" goes into it, one a
-  // project filter hides too: the list read is every project on the hosts shown (ALM-5108).
+  // project filter hides too: the list read is every project on the hosts shown (ALM-5108). A
+  // host shown for the first time since the tick lands nothing of its first listing (ALM-5148).
   useEffect(() => {
     if (!modelActive || landingFolderId === null) return;
     const projects = list.projects;
+    const listedServerIds = list.hydratedServerIds;
     moveProjectsIntoFolderWithOrder(landingFolderId, () =>
-      useSidebarFoldersStore.getState().landNewProjects(projects),
+      useSidebarFoldersStore.getState().landNewProjects(projects, listedServerIds),
     );
-  }, [landingFolderId, list.projects, modelActive]);
+  }, [landingFolderId, list.projects, list.hydratedServerIds, modelActive]);
   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
   const toggleProjectCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.toggleProjectCollapsed,
@@ -398,10 +402,11 @@ export function SidebarModelProvider({
   const displayValue = useMemo<SidebarDisplayModel>(
     () => ({
       allProjects: list.projects,
+      hydratedServerIds: list.hydratedServerIds,
       resolvedProjectFilters,
       workspaceSortSupported: list.workspaceSortSupported,
     }),
-    [list.projects, list.workspaceSortSupported, resolvedProjectFilters],
+    [list.projects, list.hydratedServerIds, list.workspaceSortSupported, resolvedProjectFilters],
   );
   const listValue = useMemo<SidebarListModel>(
     () => ({
