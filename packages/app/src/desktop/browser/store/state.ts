@@ -31,8 +31,8 @@ export interface BrowserIndexState {
 }
 
 const BrowserViewportSchema = z.discriminatedUnion("mode", [
-  z.strictObject({ mode: z.literal("responsive") }),
-  z.strictObject({
+  z.object({ mode: z.literal("responsive") }),
+  z.object({
     mode: z.literal("fixed"),
     width: z.number().positive(),
     height: z.number().positive(),
@@ -55,7 +55,7 @@ const BrowserProfileSlugSchema = z
   .default(DEFAULT_BROWSER_PROFILE_SLUG)
   .catch(DEFAULT_BROWSER_PROFILE_SLUG);
 
-const BrowserRecordSchema = z.strictObject({
+const BrowserRecordSchema = z.object({
   profileSlug: BrowserProfileSlugSchema,
   browserId: z.string(),
   url: z.string(),
@@ -70,7 +70,7 @@ const BrowserRecordSchema = z.strictObject({
   createdAt: z.number(),
 });
 
-export const BrowserIndexStateSchema: z.ZodType<BrowserIndexState> = z.strictObject({
+export const BrowserIndexStateSchema: z.ZodType<BrowserIndexState> = z.object({
   browsersById: z.record(z.string(), BrowserRecordSchema),
 });
 
