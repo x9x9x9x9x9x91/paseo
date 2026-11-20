@@ -3,6 +3,7 @@ import type { AttachmentMetadata, AttachmentStore, SaveAttachmentInput } from "@
 import { __setAttachmentStoreForTests } from "./store";
 import { FileUploadTooLargeError, RELAY_UPLOAD_MAX_BYTES } from "./upload-limit";
 import {
+  __resetRecentlyPersistedForTests,
   encodeAttachmentsForSend,
   garbageCollectAttachments,
   persistAttachmentFromBytes,
@@ -62,6 +63,7 @@ function createRecordingStore(): AttachmentStore & {
 describe("attachment service", () => {
   afterEach(() => {
     __setAttachmentStoreForTests(null);
+    __resetRecentlyPersistedForTests();
   });
 
   it("persists raw bytes without requiring a base64 wrapper", async () => {
