@@ -47,6 +47,7 @@ import {
 } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { foldersAsShown, projectFilterKeyOf } from "@/components/sidebar/sidebar-folders";
 import { useSidebarFoldersStore } from "@/stores/sidebar-folders-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import {
@@ -460,7 +461,8 @@ function useSidebarFilteredData(options: {
     (state) => state.collapsedWorkspaces,
   );
   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
-  const folders = useSidebarFoldersStore((state) => state.folders);
+  const savedFolders = useSidebarFoldersStore((state) => state.folders);
+  const foldsUnderFilter = useSidebarFoldersStore((state) => state.foldsUnderFilter);
   const folderIdByProjectKey = useSidebarFoldersStore((state) => state.folderIdByProjectKey);
 
   const hasActiveHostFilter = hostFilters.length > 0;
@@ -473,6 +475,17 @@ function useSidebarFilteredData(options: {
     [projectFilters, list.projects],
   );
   const hasActiveProjectFilter = resolvedProjectFilters.length > 0;
+  // Keyed by the stored filter: a filtered-to project going offline keeps the folds made under it.
+  const projectFilterKey = useMemo(
+    () => (hasActiveProjectFilter ? projectFilterKeyOf(projectFilters) : ""),
+    [hasActiveProjectFilter, projectFilters],
+  );
+  // A filter shows a folded folder open unless it was folded under that filter (ALM-5054); the
+  // list and the shortcuts both read the folds as shown.
+  const folders = useMemo(
+    () => foldersAsShown(savedFolders, projectFilterKey, foldsUnderFilter),
+    [foldsUnderFilter, projectFilterKey, savedFolders],
+  );
 
   const needsEntries =
     options.entriesEnabled ||
@@ -599,6 +612,7 @@ function useSidebarFilteredData(options: {
     pinnedWorkspaceOrder,
     folders,
     folderIdByProjectKey,
+    projectFilterKey,
     filteredWorkspaceEntriesByKey,
     filteredProjects,
     filteredUnownedWorkspaces,
@@ -809,6 +823,7 @@ function SidebarVisualProducerCore({
           collapsedWorkspaceGroupKeys: data.collapsedWorkspaceGroupKeys,
           folders: data.folders,
           folderIdByProjectKey: data.folderIdByProjectKey,
+          projectFilterKey: data.projectFilterKey,
           t,
           expanded: effectiveExpanded,
           badges,
@@ -842,6 +857,7 @@ function SidebarVisualProducerCore({
       data.pinnedCollapsed,
       data.pinnedKeys,
       data.pinnedWorkspaceOrder,
+      data.projectFilterKey,
       data.workspaceSort,
       data.workspacesCollapsed,
       effectiveExpanded,
