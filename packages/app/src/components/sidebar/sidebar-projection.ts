@@ -20,6 +20,8 @@ import {
   type SidebarShortcutModel,
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
+import type { SidebarFolder } from "@/stores/sidebar-folders-store";
+import { buildSidebarProjectListItems, projectKeysInCollapsedFolders } from "./sidebar-folders";
 import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
 import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
 
@@ -61,6 +63,9 @@ export interface SidebarProjectionInput {
   workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+  /** Project mode's folders: the shortcuts walk the projects in the order the folders show them. */
+  folders?: readonly SidebarFolder[];
+  folderIdByProjectKey?: Readonly<Record<string, string>>;
   t: TFunction;
 }
 
@@ -109,6 +114,8 @@ export function buildSidebarShortcutModel(input: {
   workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+  folders?: readonly SidebarFolder[];
+  folderIdByProjectKey?: Readonly<Record<string, string>>;
 }): SidebarShortcutModel {
   const sections: SidebarShortcutSection[] = [];
   if (!input.pinnedCollapsed) {
@@ -136,6 +143,8 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
     workspacesCollapsed: input.workspacesCollapsed,
     collapsedProjectKeys: input.collapsedProjectKeys,
     collapsedWorkspaceGroupKeys: input.collapsedWorkspaceGroupKeys,
+    folders: input.folders,
+    folderIdByProjectKey: input.folderIdByProjectKey,
   });
 
   return {
@@ -151,15 +160,28 @@ function workspaceSections(
     groupMode: SidebarGroupMode;
     collapsedProjectKeys: ReadonlySet<string>;
     collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+    folders?: readonly SidebarFolder[];
+    folderIdByProjectKey?: Readonly<Record<string, string>>;
   },
   pinnedGroups: PinnedSidebarGroups,
   workspaceGroups: SidebarWorkspaceGroup[],
 ): SidebarShortcutSection[] {
   if (input.groupMode === "project") {
-    return pinnedGroups.unpinnedProjects.map((project) => ({
-      workspaces: project.workspaces,
-      collapsed: input.collapsedProjectKeys.has(project.viewKey),
-    }));
+    // A folded folder hides its projects' workspaces as a folded project does, so the shortcuts
+    // skip them; an open one lists its projects where the folder stands (ALM-5044).
+    const listItems = buildSidebarProjectListItems({
+      projects: pinnedGroups.unpinnedProjects,
+      folders: input.folders ?? [],
+      folderIdByProjectKey: input.folderIdByProjectKey ?? {},
+    });
+    const inCollapsedFolder = projectKeysInCollapsedFolders(listItems);
+    return listItems
+      .flatMap((item) => (item.kind === "project" ? [item.project] : item.projects))
+      .map((project) => ({
+        workspaces: project.workspaces,
+        collapsed:
+          input.collapsedProjectKeys.has(project.viewKey) || inCollapsedFolder.has(project.viewKey),
+      }));
   }
   return workspaceGroups.map((group) => ({
     workspaces: group.rows,

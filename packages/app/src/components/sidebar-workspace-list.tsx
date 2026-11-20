@@ -26,6 +26,7 @@ import {
   useEffect,
   useRef,
   useSyncExternalStore,
+  type ReactElement,
   type ReactNode,
   type MutableRefObject,
   type Ref,
@@ -41,7 +42,7 @@ import {
   useSidebarWorkspaceHighlightEnabled,
 } from "@/components/sidebar/sidebar-selected-workspace";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { density } from "@/styles/density";
+import { density, densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
@@ -49,6 +50,10 @@ import { type GestureType } from "react-native-gesture-handler";
 import { useSidebarWorkspaceRename } from "@/workspace-rename";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import ExternalLink from "lucide-react-native/icons/external-link";
+import Folder from "lucide-react-native/icons/folder";
+import FolderInput from "lucide-react-native/icons/folder-input";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import Pencil from "lucide-react-native/icons/pencil";
 import Settings from "lucide-react-native/icons/settings";
 import Plus from "lucide-react-native/icons/plus";
 import Trash2 from "lucide-react-native/icons/trash";
@@ -84,6 +89,25 @@ import {
   ContextMenuTrigger,
   useContextMenu,
 } from "@/components/ui/context-menu";
+import { DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
+import {
+  FOLDER_RENAME_PAGE_ID,
+  PROJECT_FOLDER_PAGE_ID,
+  SidebarFolderActionsProvider,
+  useFolderMenuPages,
+  useProjectFolderMenuPages,
+  useSidebarFolderActions,
+  type SidebarFolderActions,
+} from "@/components/sidebar/sidebar-folder-menu";
+import {
+  buildSidebarProjectListItems,
+  foldersOfListItems,
+  projectKeysOfListItems,
+  projectKeysWithFolderReordered,
+  projectKeysWithProjectInFolder,
+  type SidebarProjectListItem,
+} from "@/components/sidebar/sidebar-folders";
+import { useSidebarFoldersStore, type SidebarFolder } from "@/stores/sidebar-folders-store";
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
 import {
   SidebarGroupChevron,
@@ -181,12 +205,18 @@ const workspaceKeyExtractor = (workspace: SidebarWorkspacePlacement) => workspac
 
 const projectViewKeyExtractor = (project: SidebarProjectEntry) => project.viewKey;
 
+const projectListItemKeyExtractor = (item: SidebarProjectListItem<SidebarProjectEntry>) => item.key;
+
 const WORKSPACE_STATUS_DOT_WIDTH = 14;
 const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedPlus = withUnistyles(Plus);
 const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedSettings = withUnistyles(Settings);
+const ThemedFolder = withUnistyles(Folder);
+const ThemedFolderOpen = withUnistyles(FolderOpen);
+const ThemedFolderInput = withUnistyles(FolderInput);
+const ThemedPencil = withUnistyles(Pencil);
 
 const foregroundColorMapping = (theme: Theme) => ({
   color: theme.colors.foreground,
@@ -458,6 +488,10 @@ function ProjectRowTrailingActions({
 }
 
 const trash2LeadingIcon = <ThemedTrash2 size={14} uniProps={foregroundMutedColorMapping} />;
+const moveToFolderLeadingIcon = (
+  <ThemedFolderInput size={14} uniProps={foregroundMutedColorMapping} />
+);
+const renameFolderLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
 const settingsLeadingIcon = <ThemedSettings size={14} uniProps={foregroundMutedColorMapping} />;
 const openInNewWindowLeadingIcon = (
   <ThemedExternalLink size={14} uniProps={foregroundMutedColorMapping} />
@@ -479,6 +513,7 @@ function ProjectMenuItems({
   const { t } = useTranslation();
   const toast = useToast();
   const localDaemonServerId = useLocalDaemonServerId();
+  const folderActions = useSidebarFolderActions();
   const handleOpenProjectSettings = useCallback(() => {
     if (!settingsTarget) return;
     router.navigate(buildProjectSettingsRoute(settingsTarget.serverId, settingsTarget.projectId));
@@ -521,6 +556,15 @@ function ProjectMenuItems({
         path={projectPath}
         testID={`sidebar-project-menu-open-folder-${projectViewKey}`}
       />
+      {folderActions ? (
+        <DropdownMenuSubTrigger
+          id={PROJECT_FOLDER_PAGE_ID}
+          leading={moveToFolderLeadingIcon}
+          testID={`sidebar-project-menu-folder-${projectViewKey}`}
+        >
+          {t("sidebar.folder.moveTo")}
+        </DropdownMenuSubTrigger>
+      ) : null}
       <ContextMenuItem
         testID={`sidebar-project-menu-remove-${projectViewKey}`}
         leading={trash2LeadingIcon}
@@ -797,6 +841,7 @@ function ProjectHeaderRow({
   const projectPath = resolveSidebarProjectLocalPath(project, localDaemonServerId);
   const settingsTarget = project.hosts[0] ?? null;
   const isTouchSizing = controlSizingForLayout(useIsCompactFormFactor()) === "touch";
+  const folderPages = useProjectFolderMenuPages(project.viewKey);
   const handleBeginWorkspaceSetup = useCallback(() => {
     if (!worktreeTarget) {
       return;
@@ -955,6 +1000,7 @@ function ProjectHeaderRow({
       <ContextMenuContent
         align="start"
         width={220}
+        pages={folderPages}
         testID={`sidebar-project-context-menu-${project.viewKey}`}
       >
         <ProjectMenuItems
@@ -964,6 +1010,147 @@ function ProjectHeaderRow({
           onRemoveProject={onRemoveProject}
           removeProjectStatus={removeProjectStatus}
         />
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
+const folderClosedLeadingIcon = <ThemedFolder size={16} uniProps={foregroundMutedColorMapping} />;
+const folderOpenLeadingIcon = <ThemedFolderOpen size={16} uniProps={foregroundMutedColorMapping} />;
+
+function FolderMenuItems({ folder, onRemove }: { folder: SidebarFolder; onRemove: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <DropdownMenuSubTrigger
+        id={FOLDER_RENAME_PAGE_ID}
+        leading={renameFolderLeadingIcon}
+        testID={`sidebar-folder-menu-rename-${folder.id}`}
+      >
+        {t("sidebar.folder.rename")}
+      </DropdownMenuSubTrigger>
+      <ContextMenuItem
+        testID={`sidebar-folder-menu-remove-${folder.id}`}
+        leading={trash2LeadingIcon}
+        onSelect={onRemove}
+      >
+        {t("sidebar.folder.remove")}
+      </ContextMenuItem>
+    </>
+  );
+}
+
+/**
+ * A folder's row: its icon, its name, and its fold. A folded folder shows no status of the
+ * projects inside it, since it holds the ones you do not visit (Tim's pick on ALM-5044).
+ * Right-click renames or removes it, as it opens a project's menu; it drags like a project row.
+ */
+function FolderHeaderRow({
+  folder,
+  onToggleCollapsed,
+  onRename,
+  onRemove,
+  drag,
+  isDragging,
+  dragHandleProps,
+}: {
+  folder: SidebarFolder;
+  onToggleCollapsed: (folderId: string) => void;
+  onRename: (folderId: string, name: string) => void;
+  onRemove: (folderId: string) => void;
+  drag: () => void;
+  isDragging: boolean;
+  dragHandleProps?: DraggableListDragHandleProps;
+}) {
+  const [isHovered, setIsHovered] = useState(false);
+  const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const interaction = useLongPressDragInteraction({ drag, menuController: null });
+  const {
+    role: _dragRole,
+    tabIndex: _dragTabIndex,
+    "aria-roledescription": _dragRoleDescription,
+    ...dragAttributes
+  } = dragHandleProps?.attributes ?? {};
+  const handleRename = useCallback(
+    (name: string) => onRename(folder.id, name),
+    [folder.id, onRename],
+  );
+  const handleRemove = useCallback(() => onRemove(folder.id), [folder.id, onRemove]);
+  const pages = useFolderMenuPages(folder, handleRename);
+
+  const handlePress = useCallback(() => {
+    if (interaction.didLongPressRef.current) {
+      interaction.didLongPressRef.current = false;
+      return;
+    }
+    onToggleCollapsed(folder.id);
+  }, [folder.id, interaction.didLongPressRef, onToggleCollapsed]);
+  const handlePointerEnter = useCallback(
+    (event: PointerEvent) => {
+      if (!isHoverPointer(event)) return;
+      if (!contextMenuOpen) setIsHovered(true);
+    },
+    [contextMenuOpen],
+  );
+  const handlePointerLeave = useCallback((event: PointerEvent) => {
+    if (!isHoverPointer(event)) return;
+    setIsHovered(false);
+  }, []);
+  const handleContextMenuOpenChange = useCallback((open: boolean) => {
+    setContextMenuOpen(open);
+    if (open) setIsHovered(false);
+  }, []);
+
+  const rowStyle = useMemo(
+    () => [
+      sidebarGroupStyles.header,
+      styles.projectRow,
+      isDragging && styles.projectRowDragging,
+      isHovered && sidebarGroupStyles.headerHovered,
+    ],
+    [isDragging, isHovered],
+  );
+
+  return (
+    <ContextMenu open={contextMenuOpen} onOpenChange={handleContextMenuOpenChange}>
+      <View
+        {...dragAttributes}
+        {...dragHandleProps?.listeners}
+        ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
+        onPointerEnter={handlePointerEnter}
+        onPointerLeave={handlePointerLeave}
+      >
+        <ContextMenuTrigger
+          enabledOnMobile={false}
+          accessibilityRole="button"
+          aria-expanded={!folder.collapsed}
+          style={rowStyle}
+          highlightStyle={sidebarGroupStyles.headerPressed}
+          onPressIn={interaction.handlePressIn}
+          onTouchMove={interaction.handleTouchMove}
+          onPressOut={interaction.handlePressOut}
+          onPress={handlePress}
+          testID={`sidebar-folder-row-${folder.id}`}
+        >
+          <View style={styles.projectRowLeft}>
+            <View style={styles.folderIconSlot}>
+              {folder.collapsed ? folderClosedLeadingIcon : folderOpenLeadingIcon}
+            </View>
+            <View style={styles.projectTitleGroup}>
+              <Text style={sidebarGroupStyles.name} numberOfLines={1}>
+                {folder.name}
+              </Text>
+            </View>
+          </View>
+        </ContextMenuTrigger>
+      </View>
+      <ContextMenuContent
+        align="start"
+        width={220}
+        pages={pages}
+        testID={`sidebar-folder-context-menu-${folder.id}`}
+      >
+        <FolderMenuItems folder={folder} onRemove={handleRemove} />
       </ContextMenuContent>
     </ContextMenu>
   );
@@ -2174,6 +2361,81 @@ function resolveWorkspacesSectionLayout({
   };
 }
 
+/**
+ * A folder and, when it is open, its projects, which drag among themselves inside it. The folder
+ * row drags like a project row and carries its projects with it.
+ */
+function FolderBlock({
+  folder,
+  projects,
+  renderProject,
+  onProjectsReorder,
+  onToggleCollapsed,
+  onRename,
+  onRemove,
+  drag,
+  isDragging,
+  dragHandleProps,
+  activeWorkspaceSelection,
+  parentGestureRef,
+  dragGestureHostActive,
+}: {
+  folder: SidebarFolder;
+  projects: SidebarProjectEntry[];
+  renderProject: (info: DraggableRenderItemInfo<SidebarProjectEntry>) => ReactElement;
+  onProjectsReorder: (folderId: string, projects: SidebarProjectEntry[]) => void;
+  onToggleCollapsed: (folderId: string) => void;
+  onRename: (folderId: string, name: string) => void;
+  onRemove: (folderId: string) => void;
+  drag: () => void;
+  isDragging: boolean;
+  dragHandleProps?: DraggableListDragHandleProps;
+  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
+  parentGestureRef?: MutableRefObject<GestureType | undefined>;
+  dragGestureHostActive?: boolean;
+}) {
+  const handleDragEnd = useCallback(
+    (reordered: SidebarProjectEntry[]) => onProjectsReorder(folder.id, reordered),
+    [folder.id, onProjectsReorder],
+  );
+  return (
+    <View
+      role="group"
+      accessibilityLabel={folder.name}
+      style={folder.collapsed ? undefined : styles.folderBlockExpanded}
+      testID={`sidebar-folder-${folder.id}`}
+    >
+      <FolderHeaderRow
+        folder={folder}
+        onToggleCollapsed={onToggleCollapsed}
+        onRename={onRename}
+        onRemove={onRemove}
+        drag={drag}
+        isDragging={isDragging}
+        dragHandleProps={dragHandleProps}
+      />
+      {folder.collapsed ? null : (
+        <View style={styles.folderMembers}>
+          <DraggableList
+            testID={`sidebar-folder-projects-${folder.id}`}
+            data={projects}
+            keyExtractor={projectViewKeyExtractor}
+            renderItem={renderProject}
+            onDragEnd={handleDragEnd}
+            extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
+            scrollEnabled={false}
+            useDragHandle
+            nestable={platformIsNative}
+            simultaneousGestureRef={parentGestureRef}
+            gestureHostPresented={dragGestureHostActive}
+            containerStyle={styles.projectListContainer}
+          />
+        </View>
+      )}
+    </View>
+  );
+}
+
 function ProjectModeList({
   projects,
   pinnedGroups,
@@ -2381,9 +2643,8 @@ function ProjectModeList({
     });
   }, [creatingWorkspaceIds, projects]);
 
-  const handleProjectDragEnd = useCallback(
-    (reorderedProjects: SidebarProjectEntry[]) => {
-      const reorderedProjectKeys = reorderedProjects.map((project) => project.viewKey);
+  const applyVisibleProjectOrder = useCallback(
+    (reorderedProjectKeys: string[]) => {
       const currentProjectOrder = getProjectOrder();
       if (
         !hasVisibleOrderChanged({
@@ -2402,6 +2663,92 @@ function ProjectModeList({
       );
     },
     [getProjectOrder, setProjectOrder],
+  );
+
+  // Folders sit one level above projects (ALM-5044). The list shows each folder where its first
+  // project stands in the project order, so every move below is a project order: a dragged
+  // folder carries its projects, and a project put in a folder joins it at its end.
+  const folders = useSidebarFoldersStore((state) => state.folders);
+  const folderIdByProjectKey = useSidebarFoldersStore((state) => state.folderIdByProjectKey);
+  const createFolder = useSidebarFoldersStore((state) => state.createFolder);
+  const moveProjectToFolderInStore = useSidebarFoldersStore((state) => state.moveProjectToFolder);
+  const renameFolder = useSidebarFoldersStore((state) => state.renameFolder);
+  const removeFolder = useSidebarFoldersStore((state) => state.removeFolder);
+  const toggleFolderCollapsed = useSidebarFoldersStore((state) => state.toggleFolderCollapsed);
+  const projectListItems = useMemo(
+    () =>
+      buildSidebarProjectListItems({
+        projects: unpinnedProjects,
+        folders,
+        folderIdByProjectKey,
+      }),
+    [folderIdByProjectKey, folders, unpinnedProjects],
+  );
+
+  const handleProjectDragEnd = useCallback(
+    (reorderedItems: SidebarProjectListItem<SidebarProjectEntry>[]) => {
+      applyVisibleProjectOrder(projectKeysOfListItems(reorderedItems));
+    },
+    [applyVisibleProjectOrder],
+  );
+
+  const handleFolderProjectsReorder = useCallback(
+    (folderId: string, reorderedProjects: SidebarProjectEntry[]) => {
+      applyVisibleProjectOrder(
+        projectKeysWithFolderReordered(projectListItems, folderId, reorderedProjects),
+      );
+    },
+    [applyVisibleProjectOrder, projectListItems],
+  );
+
+  // The actions read the list at the moment of the click, so the context they ride in changes
+  // only when the folders a project can be moved into do, not with every status update that
+  // rebuilds the list (each project row reads it past MemoProjectBlock's equality).
+  const projectListItemsRef = useRef(projectListItems);
+  projectListItemsRef.current = projectListItems;
+  const folderIdByProjectKeyRef = useRef(folderIdByProjectKey);
+  folderIdByProjectKeyRef.current = folderIdByProjectKey;
+  const listedFolderIds = foldersOfListItems(projectListItems)
+    .map((folder) => folder.id)
+    .join("\n");
+  const pickerFolders = useMemo(() => {
+    const listed = new Set(listedFolderIds.split("\n"));
+    return folders.filter((folder) => listed.has(folder.id));
+  }, [folders, listedFolderIds]);
+
+  const handleRemoveFolder = useCallback(
+    (folderId: string) => {
+      // The folder's projects stay where it stood: its list order is made the project order
+      // first, so a member the order had elsewhere does not land there once it is loose.
+      applyVisibleProjectOrder(projectKeysOfListItems(projectListItemsRef.current));
+      removeFolder(folderId);
+    },
+    [applyVisibleProjectOrder, removeFolder],
+  );
+
+  const folderActions = useMemo<SidebarFolderActions>(
+    () => ({
+      folders: pickerFolders,
+      folderIdOf: (projectKey) => folderIdByProjectKeyRef.current[projectKey] ?? null,
+      moveProjectToFolder: (projectKey, folderId) => {
+        if ((folderIdByProjectKeyRef.current[projectKey] ?? null) === folderId) return;
+        if (folderId !== null) {
+          applyVisibleProjectOrder(
+            projectKeysWithProjectInFolder({
+              projectKeys: projectKeysOfListItems(projectListItemsRef.current),
+              folderIdByProjectKey: folderIdByProjectKeyRef.current,
+              projectKey,
+              folderId,
+            }),
+          );
+        }
+        moveProjectToFolderInStore(projectKey, folderId);
+      },
+      createFolderWithProject: (name, projectKey) => {
+        createFolder(name, projectKey);
+      },
+    }),
+    [applyVisibleProjectOrder, createFolder, moveProjectToFolderInStore, pickerFolders],
   );
 
   const handleWorkspaceReorder = useCallback(
@@ -2527,6 +2874,48 @@ function ProjectModeList({
     [renderProjectBlock],
   );
 
+  const renderProjectListItem = useCallback(
+    ({
+      item,
+      drag,
+      isActive,
+      dragHandleProps,
+    }: DraggableRenderItemInfo<SidebarProjectListItem<SidebarProjectEntry>>) => {
+      if (item.kind === "project") {
+        return renderProjectBlock(item.project, { drag, isDragging: isActive, dragHandleProps });
+      }
+      return (
+        <FolderBlock
+          key={item.key}
+          folder={item.folder}
+          projects={item.projects}
+          renderProject={renderProject}
+          onProjectsReorder={handleFolderProjectsReorder}
+          onToggleCollapsed={toggleFolderCollapsed}
+          onRename={renameFolder}
+          onRemove={handleRemoveFolder}
+          drag={drag}
+          isDragging={isActive}
+          dragHandleProps={dragHandleProps}
+          activeWorkspaceSelection={activeWorkspaceSelection}
+          parentGestureRef={parentGestureRef}
+          dragGestureHostActive={dragGestureHostActive}
+        />
+      );
+    },
+    [
+      activeWorkspaceSelection,
+      dragGestureHostActive,
+      handleFolderProjectsReorder,
+      handleRemoveFolder,
+      parentGestureRef,
+      renameFolder,
+      renderProject,
+      renderProjectBlock,
+      toggleFolderCollapsed,
+    ],
+  );
+
   // A row that names its project, for rows with no project header above them.
   const renderLabelledRow = useCallback(
     (
@@ -2597,9 +2986,9 @@ function ProjectModeList({
     ) : (
       <DraggableList
         testID="sidebar-project-list"
-        data={unpinnedProjects}
-        keyExtractor={projectViewKeyExtractor}
-        renderItem={renderProject}
+        data={projectListItems}
+        keyExtractor={projectListItemKeyExtractor}
+        renderItem={renderProjectListItem}
         onDragEnd={handleProjectDragEnd}
         extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
         scrollEnabled={false}
@@ -2687,11 +3076,13 @@ function ProjectModeList({
   );
 
   return (
-    <View style={styles.container}>
-      <SidebarListScroll leading={leading} testID="sidebar-project-workspace-list-scroll">
-        {content}
-      </SidebarListScroll>
-    </View>
+    <SidebarFolderActionsProvider value={folderActions}>
+      <View style={styles.container}>
+        <SidebarListScroll leading={leading} testID="sidebar-project-workspace-list-scroll">
+          {content}
+        </SidebarListScroll>
+      </View>
+    </SidebarFolderActionsProvider>
   );
 }
 
@@ -2781,6 +3172,23 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: SIDEBAR_TRAILING_CONTROL_GAP,
     flexShrink: 0,
+  },
+  // The folder glyph stands in the slot a project's icon takes, so the folder's name starts on
+  // the same rail as every project name beside it.
+  folderIconSlot: {
+    width: densityIconBox("md"),
+    height: 20,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  // A folder's projects step in once, so they read as inside it; padding keeps their hover fills
+  // the same box as the rows outside the folder.
+  folderMembers: {
+    paddingLeft: theme.spacing[3],
+  },
+  folderBlockExpanded: {
+    paddingBottom: theme.spacing[2],
   },
   projectTrailingControlSlot: {
     width: bySizing({ touch: TOUCH_TARGET, pointer: 24 }),
