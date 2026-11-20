@@ -7,6 +7,10 @@ import CircleAlert from "lucide-react-native/icons/circle-alert";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleX from "lucide-react-native/icons/circle-x";
 import ExternalLink from "lucide-react-native/icons/external-link";
+import Folder from "lucide-react-native/icons/folder";
+import FolderInput from "lucide-react-native/icons/folder-input";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import Pencil from "lucide-react-native/icons/pencil";
 import Settings from "lucide-react-native/icons/settings";
 import Trash2 from "lucide-react-native/icons/trash";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
@@ -17,6 +21,13 @@ import {
   SidebarDisplayPreferencesMenu,
 } from "@/components/sidebar/display-preferences/menu";
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
+import {
+  FOLDER_RENAME_PAGE_ID,
+  PROJECT_FOLDER_PAGE_ID,
+  useFolderMenuPages,
+  useProjectFolderMenuPages,
+  useSidebarFolderActions,
+} from "@/components/sidebar/sidebar-folder-menu";
 import {
   SidebarGroupChevron,
   SidebarGroupNewWorkspaceButton,
@@ -35,6 +46,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { controlSizingForLayout } from "@/components/ui/control-geometry";
+import { DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { isHoverPointer } from "@/components/ui/menu/menu-pointer";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -47,6 +59,7 @@ import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useRemoveProject } from "@/projects/use-remove-project";
+import type { SidebarFolder } from "@/stores/sidebar-folders-store";
 import { densityIconBox, densityIconProps } from "@/styles/density";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
@@ -68,6 +81,10 @@ const ThemedHalfCircle = withUnistyles(function HalfCircle(props: { size: number
   return <PieCircleIcon {...props} fraction={0.5} />;
 });
 const ThemedCircleX = withUnistyles(CircleX);
+const ThemedFolder = withUnistyles(Folder);
+const ThemedFolderOpen = withUnistyles(FolderOpen);
+const ThemedFolderInput = withUnistyles(FolderInput);
+const ThemedPencil = withUnistyles(Pencil);
 
 const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
@@ -96,6 +113,12 @@ const settingsLeadingIcon = <ThemedSettings size={14} uniProps={foregroundMutedC
 const openInNewWindowLeadingIcon = (
   <ThemedExternalLink size={14} uniProps={foregroundMutedColorMapping} />
 );
+const moveToFolderLeadingIcon = (
+  <ThemedFolderInput size={14} uniProps={foregroundMutedColorMapping} />
+);
+const renameFolderLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
+const folderClosedLeadingIcon = <ThemedFolder size={16} uniProps={foregroundMutedColorMapping} />;
+const folderOpenLeadingIcon = <ThemedFolderOpen size={16} uniProps={foregroundMutedColorMapping} />;
 
 function DisplayMenuAction() {
   const { t } = useTranslation();
@@ -226,6 +249,18 @@ function GroupLevelHeader({
   isDragging: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
 }) {
+  if (header.folder) {
+    return (
+      <FolderGroupHeader
+        header={header}
+        folder={header.folder}
+        onToggleFold={onToggleFold}
+        drag={drag}
+        isDragging={isDragging}
+        dragHandleProps={dragHandleProps}
+      />
+    );
+  }
   if (header.menu) {
     return (
       <GroupHeaderWithMenu
@@ -287,6 +322,7 @@ function GroupHeaderWithMenu({
     displayName: menu.projectName,
     hosts: menu.hosts,
   });
+  const folderPages = useProjectFolderMenuPages(menu.viewKey);
 
   const interaction = useLongPressDragInteraction({
     drag,
@@ -374,6 +410,7 @@ function GroupHeaderWithMenu({
       <ContextMenuContent
         align="start"
         width={220}
+        pages={folderPages}
         testID={`sidebar-project-context-menu-${menu.viewKey}`}
       >
         <ProjectMenuItems
@@ -384,6 +421,147 @@ function GroupHeaderWithMenu({
           removeProjectStatus={isRemoving ? "pending" : "idle"}
         />
       </ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
+function FolderMenuItems({ folder, onRemove }: { folder: SidebarFolder; onRemove: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <DropdownMenuSubTrigger
+        id={FOLDER_RENAME_PAGE_ID}
+        leading={renameFolderLeadingIcon}
+        testID={`sidebar-folder-menu-rename-${folder.id}`}
+      >
+        {t("sidebar.folder.rename")}
+      </DropdownMenuSubTrigger>
+      <ContextMenuItem
+        testID={`sidebar-folder-menu-remove-${folder.id}`}
+        leading={trash2LeadingIcon}
+        onSelect={onRemove}
+      >
+        {t("sidebar.folder.remove")}
+      </ContextMenuItem>
+    </>
+  );
+}
+
+/**
+ * A folder's row: its icon, its name, and its fold. A folded folder shows no status of the
+ * projects inside it, since it holds the ones you do not visit (Tim's pick on ALM-5044).
+ * Right-click renames or removes it, as it opens a project's menu; it drags like a project row.
+ */
+function FolderGroupHeader({
+  header,
+  folder,
+  onToggleFold,
+  drag,
+  isDragging,
+  dragHandleProps,
+}: {
+  header: Header;
+  folder: SidebarFolder;
+  onToggleFold: (fold: Fold) => void;
+  drag?: () => void;
+  isDragging: boolean;
+  dragHandleProps?: DraggableListDragHandleProps;
+}) {
+  const [isHovered, setIsHovered] = useState(false);
+  const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const folderActions = useSidebarFolderActions();
+  const interaction = useLongPressDragInteraction({ drag, menuController: null });
+  const {
+    role: _dragRole,
+    tabIndex: _dragTabIndex,
+    "aria-roledescription": _dragRoleDescription,
+    ...dragAttributes
+  } = dragHandleProps?.attributes ?? {};
+  const handleRename = useCallback(
+    (name: string) => folderActions?.renameFolder(folder.id, name),
+    [folder.id, folderActions],
+  );
+  const handleRemove = useCallback(
+    () => folderActions?.removeFolder(folder.id),
+    [folder.id, folderActions],
+  );
+  const pages = useFolderMenuPages(folder, handleRename);
+
+  const handlePress = useCallback(() => {
+    if (interaction.didLongPressRef.current) {
+      interaction.didLongPressRef.current = false;
+      return;
+    }
+    onToggleFold(header.fold);
+  }, [header.fold, interaction.didLongPressRef, onToggleFold]);
+  const handlePointerEnter = useCallback(
+    (event: PointerEvent) => {
+      if (!isHoverPointer(event)) return;
+      if (!contextMenuOpen) setIsHovered(true);
+    },
+    [contextMenuOpen],
+  );
+  const handlePointerLeave = useCallback((event: PointerEvent) => {
+    if (!isHoverPointer(event)) return;
+    setIsHovered(false);
+  }, []);
+  const handleContextMenuOpenChange = useCallback((open: boolean) => {
+    setContextMenuOpen(open);
+    if (open) setIsHovered(false);
+  }, []);
+
+  const rowStyle = useMemo(
+    () => [
+      sidebarGroupStyles.header,
+      isDragging && styles.groupHeaderDragging,
+      isHovered && sidebarGroupStyles.headerHovered,
+    ],
+    [isDragging, isHovered],
+  );
+
+  return (
+    <ContextMenu open={contextMenuOpen} onOpenChange={handleContextMenuOpenChange}>
+      <View
+        {...dragAttributes}
+        {...dragHandleProps?.listeners}
+        ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
+        onPointerEnter={handlePointerEnter}
+        onPointerLeave={handlePointerLeave}
+      >
+        <ContextMenuTrigger
+          enabledOnMobile={false}
+          accessibilityRole="button"
+          aria-expanded={!header.collapsed}
+          style={rowStyle}
+          highlightStyle={sidebarGroupStyles.headerPressed}
+          onPressIn={interaction.handlePressIn}
+          onTouchMove={interaction.handleTouchMove}
+          onPressOut={interaction.handlePressOut}
+          onPress={handlePress}
+          testID={header.testID}
+        >
+          <View style={styles.groupHeaderLeft}>
+            <View style={styles.leadingVisualSlot}>
+              {header.collapsed ? folderClosedLeadingIcon : folderOpenLeadingIcon}
+            </View>
+            <View style={styles.titleGroup}>
+              <Text style={sidebarGroupStyles.name} numberOfLines={1}>
+                {header.title}
+              </Text>
+            </View>
+          </View>
+        </ContextMenuTrigger>
+      </View>
+      {folderActions ? (
+        <ContextMenuContent
+          align="start"
+          width={220}
+          pages={pages}
+          testID={`sidebar-folder-context-menu-${folder.id}`}
+        >
+          <FolderMenuItems folder={folder} onRemove={handleRemove} />
+        </ContextMenuContent>
+      ) : null}
     </ContextMenu>
   );
 }
@@ -596,6 +774,14 @@ function GroupHeaderMark({
           <DensityIcon icon={NoProjectFolderIcon} size="md" color="foregroundMuted" />
         </View>
       );
+    case "projectFolder":
+      // The folder glyph stands in the slot a project's icon takes, so the folder's name starts
+      // on the same rail as every project name beside it.
+      return (
+        <View style={styles.leadingVisualSlot}>
+          {mark.open ? folderOpenLeadingIcon : folderClosedLeadingIcon}
+        </View>
+      );
     case "bucket":
       return (
         <View style={styles.leadingVisualSlot}>
@@ -638,6 +824,7 @@ function ProjectMenuItems({
   const { t } = useTranslation();
   const toast = useToast();
   const localDaemonServerId = useLocalDaemonServerId();
+  const folderActions = useSidebarFolderActions();
   const handleOpenProjectSettings = useCallback(() => {
     if (!settingsTarget) return;
     router.navigate(buildProjectSettingsRoute(settingsTarget.serverId, settingsTarget.projectId));
@@ -680,6 +867,15 @@ function ProjectMenuItems({
         path={projectPath}
         testID={`sidebar-project-menu-open-folder-${projectViewKey}`}
       />
+      {folderActions ? (
+        <DropdownMenuSubTrigger
+          id={PROJECT_FOLDER_PAGE_ID}
+          leading={moveToFolderLeadingIcon}
+          testID={`sidebar-project-menu-folder-${projectViewKey}`}
+        >
+          {t("sidebar.folder.moveTo")}
+        </DropdownMenuSubTrigger>
+      ) : null}
       <ContextMenuItem
         testID={`sidebar-project-menu-remove-${projectViewKey}`}
         leading={trash2LeadingIcon}
