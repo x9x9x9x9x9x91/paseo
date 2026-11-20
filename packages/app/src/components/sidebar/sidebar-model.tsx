@@ -26,6 +26,7 @@ import {
 } from "@/stores/sidebar-view-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
+import { foldersAsShown, projectFilterKeyOf } from "./sidebar-folders";
 import {
   buildSidebarShortcutModel,
   buildSidebarStructuralProjection,
@@ -139,6 +140,8 @@ export interface SidebarListModel extends SidebarWorkspacesListResult {
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   allProjects: SidebarProjectEntry[];
   resolvedProjectFilters: readonly string[];
+  /** The project filter as one key, empty when none is applied (`projectFilterKeyOf`). */
+  projectFilterKey: string;
   hasProjectsBeforeFilter: boolean;
   groupMode: SidebarGroupMode;
   workspaceGroups: SidebarWorkspaceGroup[];
@@ -186,7 +189,8 @@ export function SidebarModelProvider({
   const workspacesCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaces,
   );
-  const folders = useSidebarFoldersStore((state) => state.folders);
+  const savedFolders = useSidebarFoldersStore((state) => state.folders);
+  const foldsUnderFilter = useSidebarFoldersStore((state) => state.foldsUnderFilter);
   const folderIdByProjectKey = useSidebarFoldersStore((state) => state.folderIdByProjectKey);
   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
   const toggleProjectCollapsed = useSidebarCollapsedSectionsStore(
@@ -211,6 +215,16 @@ export function SidebarModelProvider({
     [projectFilters, list.projects],
   );
   const hasActiveProjectFilter = resolvedProjectFilters.length > 0;
+  // Keyed by the stored filter: a filtered-to project going offline keeps the folds made under it.
+  const projectFilterKey = useMemo(
+    () => (hasActiveProjectFilter ? projectFilterKeyOf(projectFilters) : ""),
+    [hasActiveProjectFilter, projectFilters],
+  );
+  // The shortcuts skip a folded folder's workspaces, so they read the folds the list shows.
+  const folders = useMemo(
+    () => foldersAsShown(savedFolders, projectFilterKey, foldsUnderFilter),
+    [foldsUnderFilter, projectFilterKey, savedFolders],
+  );
   // The project filter is deliberately absent from this gate. It reads `projectViewKey`, which
   // lives on the project and the placement, so it can narrow the project list without hydrating
   // anything; the label filter reads `labels`, which only exists on an entry. Hydration opens a
@@ -356,6 +370,7 @@ export function SidebarModelProvider({
       projects: filteredProjects,
       allProjects: list.projects,
       resolvedProjectFilters,
+      projectFilterKey,
       hasProjectsBeforeFilter: list.projects.length > 0,
       groupMode,
       workspaceGroups,
@@ -372,6 +387,7 @@ export function SidebarModelProvider({
       filteredProjects,
       groupMode,
       list,
+      projectFilterKey,
       resolvedProjectFilters,
       shortcutModel,
       structuralProjection,
