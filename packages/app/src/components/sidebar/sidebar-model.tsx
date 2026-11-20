@@ -134,8 +134,11 @@ export interface SidebarDisplayModel {
    * narrowing the filter deletes the rows that would undo it.
    */
   allProjects: SidebarProjectEntry[];
-  /** The hosts whose projects the host itself has listed, as a landing tick records (ALM-5148). */
-  hydratedServerIds: string[];
+  /**
+   * The hosts whose projects a full listing has committed, as a landing tick records (ALM-5148).
+   * Adding one project before that listing does not count (ALM-5149).
+   */
+  listedServerIds: string[];
   /** The project filter as it is actually being applied — see `resolveActiveProjectFilters`. */
   resolvedProjectFilters: readonly string[];
   workspaceSortSupported: boolean;
@@ -232,11 +235,11 @@ export function SidebarModelProvider({
   useEffect(() => {
     if (!modelActive || landingFolderId === null) return;
     const projects = list.projects;
-    const listedServerIds = list.hydratedServerIds;
+    const listedServerIds = list.listedServerIds;
     moveProjectsIntoFolderWithOrder(landingFolderId, () =>
       useSidebarFoldersStore.getState().landNewProjects(projects, listedServerIds),
     );
-  }, [landingFolderId, list.projects, list.hydratedServerIds, modelActive]);
+  }, [landingFolderId, list.projects, list.listedServerIds, modelActive]);
   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
   const toggleProjectCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.toggleProjectCollapsed,
@@ -402,11 +405,11 @@ export function SidebarModelProvider({
   const displayValue = useMemo<SidebarDisplayModel>(
     () => ({
       allProjects: list.projects,
-      hydratedServerIds: list.hydratedServerIds,
+      listedServerIds: list.listedServerIds,
       resolvedProjectFilters,
       workspaceSortSupported: list.workspaceSortSupported,
     }),
-    [list.projects, list.hydratedServerIds, list.workspaceSortSupported, resolvedProjectFilters],
+    [list.projects, list.listedServerIds, list.workspaceSortSupported, resolvedProjectFilters],
   );
   const listValue = useMemo<SidebarListModel>(
     () => ({
