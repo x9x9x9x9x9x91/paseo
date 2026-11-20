@@ -62,6 +62,16 @@ export function useRemoveProject(input: {
       isRemovingRef.current = true;
       setIsRemoving(true);
       const readiness = getCurrentProjectRemoveReadiness({ hosts });
+      if (readiness.kind === "host_disconnected") {
+        if (mountedRef.current) {
+          toast.error(t("sidebar.project.toasts.hostDisconnected"));
+        }
+        isRemovingRef.current = false;
+        if (mountedRef.current) {
+          setIsRemoving(false);
+        }
+        return "failed";
+      }
       if (readiness.kind === "needs_host_update") {
         if (mountedRef.current) {
           toast.error(t("sidebar.project.toasts.updateHostToRemove"));
