@@ -1,7 +1,7 @@
 import { noHostLacksFeature, useHostFeatureAvailabilityMap } from "@/runtime/host-features";
 import { useCallback, useEffect, useMemo } from "react";
 import {
-  useHydratedWorkspaceServerIds,
+  useListedWorkspaceServerIds,
   useSettledCachedDirectoryServerIds,
   useWorkspaceDirectoryServerIds,
   useWorkspaceStructure,
@@ -57,10 +57,11 @@ export interface SidebarWorkspacesListResult {
   /** Workspaces that belong to no project, across every host, in the active sort. */
   unownedWorkspaces: SidebarWorkspacePlacement[];
   /**
-   * The hosts shown whose projects the host itself has listed since it connected, not only a
-   * cached copy: a folder's landing reads which hosts' projects it has seen (ALM-5148).
+   * The hosts shown whose projects a full listing from the host has read, not only a cached copy
+   * or a project added in the app: a folder's landing reads which hosts' projects it has seen
+   * (ALM-5148, ALM-5149).
    */
-  hydratedServerIds: string[];
+  listedServerIds: string[];
   projectNamesByViewKey: Map<string, string>;
   isLoading: boolean;
   isInitialLoad: boolean;
@@ -116,7 +117,7 @@ export function useSidebarWorkspacesList(options?: {
 
   const directoryServerIds = useWorkspaceDirectoryServerIds(serverIds);
   const settledCacheServerIds = useSettledCachedDirectoryServerIds(serverIds);
-  const hydratedServerIds = useHydratedWorkspaceServerIds(serverIds);
+  const listedServerIds = useListedWorkspaceServerIds(serverIds);
 
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
@@ -204,7 +205,7 @@ export function useSidebarWorkspacesList(options?: {
       workspacePlacements,
       projects,
       unownedWorkspaces,
-      hydratedServerIds,
+      listedServerIds,
       projectNamesByViewKey,
       isLoading,
       isInitialLoad,
@@ -218,7 +219,7 @@ export function useSidebarWorkspacesList(options?: {
       workspacePlacements,
       projects,
       unownedWorkspaces,
-      hydratedServerIds,
+      listedServerIds,
       projectNamesByViewKey,
       isLoading,
       isInitialLoad,
