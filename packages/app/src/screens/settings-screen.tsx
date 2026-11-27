@@ -1288,7 +1288,7 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
             <>
               <NotificationsSection />
               {isDesktopApp ? <DesktopPermissionsSection /> : null}
-              {isWeb ? <AttentionProjectsSection /> : null}
+              <AttentionProjectsSection />
             </>
           );
         case "about":
