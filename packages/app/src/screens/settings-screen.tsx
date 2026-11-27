@@ -1803,7 +1803,7 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
             <>
               <NotificationsSection />
               {isDesktopApp ? <DesktopPermissionsSection /> : null}
-              {isWeb ? <AttentionProjectsSection /> : null}
+              <AttentionProjectsSection />
             </>
           );
         case "about":
