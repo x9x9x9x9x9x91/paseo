@@ -2819,7 +2819,7 @@ export const ko: TranslationResources = {
           off: "끄기",
         },
         descriptions: {
-          automatic: "백그라운드에서 업데이트를 확인하고 다운로드합니다",
+          automatic: "백그라운드에서 업데이트를 확인하고 다운로드하며, 자리를 비운 밤에 설치합니다",
           notify: "업데이트를 확인하지만 선택할 때만 다운로드합니다",
           off: "자동으로 확인하지 않습니다. 확인 버튼을 누를 때만 확인합니다",
         },
