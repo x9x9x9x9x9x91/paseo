@@ -29,6 +29,9 @@ function createKeepingStore(): AttachmentStore & { stored: Set<string>; released
     async encodeBase64({ attachment }) {
       return attachment.id;
     },
+    async readBytes({ attachment }) {
+      return new TextEncoder().encode(attachment.id);
+    },
     async resolvePreviewUrl({ attachment }) {
       return `file:///attachments/${attachment.id}`;
     },
