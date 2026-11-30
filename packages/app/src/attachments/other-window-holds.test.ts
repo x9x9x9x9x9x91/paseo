@@ -95,6 +95,9 @@ function createSharedStore(initialIds: string[]) {
     async encodeBase64({ attachment }) {
       return attachment.id;
     },
+    async readBytes({ attachment }) {
+      return new TextEncoder().encode(attachment.id);
+    },
     async resolvePreviewUrl({ attachment }) {
       return `blob:${attachment.id}`;
     },
