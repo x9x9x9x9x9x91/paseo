@@ -4,6 +4,7 @@ This fork ships Paseo's desktop app with features upstream has not merged yet. `
 
 - the Quote button: select text in an agent message and quote it into the composer, upstream pull [#7176](https://github.com/getpaseo/paseo/pull/7176);
 - the projects choice in Settings > Notifications: count every project toward the Dock badge and the OS banners, or only the chosen ones. It has no upstream pull (`Upstream: none`), so it holds the retirement while it is on the branch.
+- the night install: in the Auto update mode a downloaded update installs by itself between 04:00 and 08:00 once the computer has been idle, waiting for chats mid-turn unless the host resumes them on startup (`packages/app/src/desktop/updates/night-update-install.ts`, ALM-7103). It has no upstream pull (`Upstream: none`) either.
 
 The daemon patch, which kept a custom provider's chat naming and commit text on that provider ([#7313](https://github.com/getpaseo/paseo/pull/7313)), left with upstream's [#7611](https://github.com/getpaseo/paseo/pull/7611), in every stable release since v0.13.0: Settings > Host > Metadata > Manual uses only the chosen model. The fork changes no daemon file since.
 
