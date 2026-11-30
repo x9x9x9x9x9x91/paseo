@@ -2869,7 +2869,8 @@ export const fr: TranslationResources = {
           off: "Désactivé",
         },
         descriptions: {
-          automatic: "Vérifier et télécharger les mises à jour en arrière-plan, et les installer la nuit en votre absence",
+          automatic:
+            "Vérifier et télécharger les mises à jour en arrière-plan, et les installer la nuit en votre absence",
           notify: "Vérifier les mises à jour, mais ne télécharger que lorsque vous choisissez",
           off: "Ne jamais vérifier automatiquement. Vérifier uniquement sur clic sur Vérifier",
         },

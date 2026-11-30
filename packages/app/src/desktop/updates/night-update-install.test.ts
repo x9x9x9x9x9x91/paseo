@@ -60,9 +60,9 @@ describe("night update install — decision", () => {
       install: false,
       reason: "tried-tonight",
     });
-    expect(decideNightInstall(input({ lastAttemptNight: "2026-11-30", now: at(7, 30) })).install).toBe(
-      false,
-    );
+    expect(
+      decideNightInstall(input({ lastAttemptNight: "2026-11-30", now: at(7, 30) })).install,
+    ).toBe(false);
     expect(
       decideNightInstall(input({ lastAttemptNight: "2026-11-30", now: new Date(2026, 11, 1, 4) })),
     ).toEqual({ install: true, night: "2026-12-01" });

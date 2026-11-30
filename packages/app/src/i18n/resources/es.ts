@@ -2869,7 +2869,8 @@ export const es: TranslationResources = {
           off: "Desactivado",
         },
         descriptions: {
-          automatic: "Buscar y descargar actualizaciones en segundo plano, e instalarlas de noche mientras no estás",
+          automatic:
+            "Buscar y descargar actualizaciones en segundo plano, e instalarlas de noche mientras no estás",
           notify: "Buscar actualizaciones, pero descargar solo cuando lo elijas",
           off: "No buscar automáticamente. Solo buscar al hacer clic en Comprobar",
         },
