@@ -9,8 +9,8 @@ import {
   decideNightInstall,
   hasBusyChats,
 } from "@/desktop/updates/night-update-install";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useSessionStore } from "@/stores/session-store";
 
@@ -29,14 +29,15 @@ export function useNightUpdateInstall(input: {
   const localServerIdState = useLocalDaemonServerIdState();
   const localServerId =
     localServerIdState.status === "resolved" ? localServerIdState.serverId : null;
-  const { config } = useDaemonConfig(localServerId);
+  // A chat list read while the host is away may be stale, so it says nothing.
+  const isLocalHostConnected = useHostRuntimeIsConnected(localServerId ?? "");
   const localChatsBusy = useSessionStore((state) => {
     if (localServerIdState.status !== "resolved") return null;
     if (localServerIdState.serverId === null) return false;
+    if (!isLocalHostConnected) return null;
     const agents = state.sessions[localServerIdState.serverId]?.agents;
     return agents ? hasBusyChats(agents) : null;
   });
-  const resumeOnStartup = config ? config.resumeOnStartup === true : null;
   // Kept beside the stored night so a storage that cannot be written still tries once.
   const lastAttemptNightRef = useRef<string | null>(null);
 
@@ -51,7 +52,6 @@ export function useNightUpdateInstall(input: {
       lastAttemptNight: lastAttemptNightRef.current ?? attemptStore.read(),
       systemIdleMs,
       localChatsBusy,
-      resumeOnStartup,
     });
     if (!decision.install) return;
     lastAttemptNightRef.current = decision.night;

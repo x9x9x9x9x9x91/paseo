@@ -21,7 +21,6 @@ function input(overrides: Partial<NightInstallInput> = {}): NightInstallInput {
     lastAttemptNight: null,
     systemIdleMs: NIGHT_INSTALL_QUIET_MS,
     localChatsBusy: false,
-    resumeOnStartup: false,
     ...overrides,
   };
 }
@@ -68,7 +67,7 @@ describe("night update install — decision", () => {
     ).toEqual({ install: true, night: "2026-12-01" });
   });
 
-  it("waits for chats mid-turn on this computer when the host does not resume them", () => {
+  it("waits while a chat on this computer is mid-turn, or while that is not known", () => {
     expect(decideNightInstall(input({ localChatsBusy: true }))).toEqual({
       install: false,
       reason: "chats-busy",
@@ -77,19 +76,6 @@ describe("night update install — decision", () => {
       install: false,
       reason: "chats-busy",
     });
-    expect(decideNightInstall(input({ localChatsBusy: true, resumeOnStartup: null }))).toEqual({
-      install: false,
-      reason: "chats-busy",
-    });
-  });
-
-  it("installs over chats mid-turn when the host resumes them on startup", () => {
-    expect(decideNightInstall(input({ localChatsBusy: true, resumeOnStartup: true })).install).toBe(
-      true,
-    );
-    expect(decideNightInstall(input({ localChatsBusy: null, resumeOnStartup: true })).install).toBe(
-      true,
-    );
   });
 
   it("only installs in the Auto update mode, with a downloaded update and no install running", () => {

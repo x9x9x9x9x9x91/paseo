@@ -9,9 +9,9 @@ import type { DesktopAppUpdateStatus } from "@/desktop/updates/desktop-app-updat
  *
  * - It waits until the computer has had no input for {@link NIGHT_INSTALL_QUIET_MS}, so it never
  *   cuts in while someone is at work.
- * - An install stops the app's own daemon, which closes a chat mid-turn. So while a chat on this
- *   computer's daemon is mid-turn it waits, unless the host's "Resume on startup" is on: then the
- *   daemon prompts those chats again after the restart.
+ * - An install stops the app's own daemon, which closes a chat mid-turn. So it waits while a chat on
+ *   this computer's daemon is mid-turn, "Resume on startup" or not: that setting skips scheduled and
+ *   internal chats, which the app cannot tell apart.
  * - It tries once a night. A failed install leaves the banner as a clicked one does, and an
  *   install that brings the same app back does not loop.
  */
@@ -35,8 +35,6 @@ export interface NightInstallInput {
   systemIdleMs: number | null;
   /** Whether a chat on this computer's daemon is mid-turn, null while that is not known. */
   localChatsBusy: boolean | null;
-  /** The local host's "Resume on startup", null while that is not known. */
-  resumeOnStartup: boolean | null;
 }
 
 export type NightInstallDecision =
@@ -89,7 +87,7 @@ export function decideNightInstall(input: NightInstallInput): NightInstallDecisi
   if (input.systemIdleMs === null || input.systemIdleMs < NIGHT_INSTALL_QUIET_MS) {
     return { install: false, reason: "in-use" };
   }
-  if (input.resumeOnStartup !== true && input.localChatsBusy !== false) {
+  if (input.localChatsBusy !== false) {
     return { install: false, reason: "chats-busy" };
   }
   return { install: true, night };
