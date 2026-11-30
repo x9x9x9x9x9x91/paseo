@@ -14,6 +14,7 @@ import {
   type UpdateCalloutBody,
 } from "@/desktop/updates/resolve-update-callout";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
+import { useNightUpdateInstall } from "@/desktop/updates/use-night-update-install";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { openChangelog } from "@/changelog";
 
@@ -69,6 +70,14 @@ export function UpdateCalloutSource() {
     isInstalling,
   } = useDesktopAppUpdater();
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  useNightUpdateInstall({
+    isDesktopApp,
+    updateMode,
+    status,
+    readyToInstall: availableUpdate?.readyToInstall === true,
+    isInstalling,
+    installUpdate,
+  });
 
   const install = useStableEvent(() => {
     void installUpdate();
