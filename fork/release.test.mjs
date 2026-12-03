@@ -1164,6 +1164,19 @@ test("a rebase the agent resolved is kept, so the next run ports only the commit
   assert.equal(show("HEAD", first), "the port of a 4\n");
 });
 
+test("a rebase that stops on six commits is ported whole in one run", (t) => {
+  const { rev, show, agentRuns, rebase } = keptRebaseRepo(t, ({ write, commit }) => {
+    for (let n = 1; n <= 6; n += 1) {
+      write(FIRST, `the fork's a ${n}\n`);
+      commit(`feat(app): the fork's a, step ${n}`);
+    }
+  });
+  assert.deepEqual(rebase({ ports: { [FIRST]: "the port of a" } }), { resolvedBy: "agent" });
+  assert.deepEqual(agentRuns(), Array(6).fill(FIRST));
+  assert.equal(show("HEAD", FIRST), "the port of a 6\n");
+  assert.equal(rev("HEAD~6"), rev("v0.11.5"));
+});
+
 test("a try that stops where the kept rebase ends names that kept part for the next run", (t) => {
   const { repo, rev, agentRuns, rebase } = keptRebaseRepo(t, ({ write, commit }) => {
     write(FIRST, "the fork's a\n");
