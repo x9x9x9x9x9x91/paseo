@@ -17,6 +17,7 @@ export type StoredPluginExecutionApprovals = z.infer<typeof StoredPluginExecutio
 
 export interface PluginExecutionApprovalStorage extends ValidatedStorage {
   setItem(key: string, value: string): Promise<void>;
+  removeItem(key: string): Promise<void>;
 }
 
 export async function loadPluginExecutionApprovals(
