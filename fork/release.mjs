@@ -85,8 +85,11 @@ export const TOOLS_PARTS = new Set([
   "AGENT_MODEL",
   "BUILD_HOSTS",
   "MAX_SEATS",
+  "NO_WAIT_SEATS",
+  "HOST_NO_WAIT",
   "HOST_ONE",
   "maxSeat",
+  "seatName",
   "hostLine",
   "HOST_AWAY",
   "MAX_ATTEMPTS",
@@ -230,11 +233,16 @@ const AGENT_MODEL = "claude-opus-5-5";
 export const BUILD_HOSTS = (process.env.PASEO_FORK_BUILD_HOSTS ?? "almatest@sincoder")
   .split(/[\s,]+/)
   .filter(Boolean);
-// Night's Max seats. One named by hand in PASEO_FORK_BUILD_HOSTS takes the run under its Max lock
-// (Night's ns-with-max-lock), so a Night Max leg never runs beside a build; any other host takes
-// only the job's own lock (HOST_ONE), since the Max lock's quiet wait and static-run drain would
-// hold the plain Mac's CI off (ALM-7023).
-export const MAX_SEATS = new Set(["mini2", "mini3", "mini4"]);
+// Night's Max seats, the plain Mac among them (Night's fourth since NIGHT-1926). A build host that is
+// one takes each half under its Max lock (Night's ns-with-max-lock), so a Night Max leg never runs
+// beside a build; any other host takes only the job's own lock (HOST_ONE).
+export const MAX_SEATS = new Set(["mini2", "mini3", "mini4", "sincoder"]);
+// The Max seats whose lock a half takes without waiting: the plain Mac, whose CI a wait in the Max
+// line (its quiet wait, its place in line, the static-run drain) would hold off (ALM-7023). There a
+// held lock, a loud seat's static runs or a Max not Night's own exit 75 at once, busy, tried the next
+// hour, and the hold lasts the half's own length (ALM-7170). The same guest take as cleanlane's sweep.
+const NO_WAIT_SEATS = new Set(["sincoder"]);
+const HOST_NO_WAIT = ["NS_MAX_LOCK_QUIET=0", "NSR_LOCK_WAIT_S=0", "NSR_POLL_S=1"];
 // The job's folder on a build host, relative to its home, as ROOT is on the signing Mac.
 const HOST_ROOT = "Coding/_forks/paseo-release";
 const HOST_LOCK = ".local/bin/ns-with-max-lock";
@@ -1312,16 +1320,23 @@ function ssh(host, line, options = {}) {
  * seats, whose lock a run takes: the Mac's name after any account, before any domain.
  */
 export function maxSeat(host) {
-  return MAX_SEATS.has(host.slice(host.lastIndexOf("@") + 1).split(".")[0]);
+  return MAX_SEATS.has(seatName(host));
+}
+
+/** The Mac's name in `host`, after any account, before any domain. */
+function seatName(host) {
+  return host.slice(host.lastIndexOf("@") + 1).split(".")[0];
 }
 
 /**
  * The ssh line that runs `command` (words) in the job's folder on `host`: under its Max lock on a
- * Max seat, under the job's own lock (HOST_ONE) anywhere else.
+ * Max seat, taken with no wait on the plain Mac (NO_WAIT_SEATS), under the job's own lock
+ * (HOST_ONE) anywhere else.
  */
 export function hostLine(host, env, command) {
   const lock = maxSeat(host) ? `"$HOME"/${HOST_LOCK} ` : `${shellLine(HOST_ONE)} `;
-  return `cd ${shellQuote(HOST_ROOT)} && exec env ${shellLine(env)} ${lock}${shellLine(command)}`;
+  const words = NO_WAIT_SEATS.has(seatName(host)) ? [...env, ...HOST_NO_WAIT] : env;
+  return `cd ${shellQuote(HOST_ROOT)} && exec env ${shellLine(words)} ${lock}${shellLine(command)}`;
 }
 
 /** Whether `host` answers over ssh, with its Max lock in place on a Max seat. */
