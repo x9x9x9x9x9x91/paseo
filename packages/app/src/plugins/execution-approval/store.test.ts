@@ -196,7 +196,8 @@ describe("PluginExecutionApprovals", () => {
     expect(reloaded.getDecision("host-b", "alpha")).toBe("approved");
   });
 
-  it("fails closed and clears corrupt persisted data", async () => {
+  // A value that fails its schema may be a later build's: the read keeps it stored (ALM-5138).
+  it("fails closed on corrupt persisted data and keeps it", async () => {
     const storage = new MemoryStorage();
     storage.values.set("@paseo:plugin-execution-approvals", "{not valid json");
     const approvals = new PluginExecutionApprovals(storage);
@@ -204,7 +205,7 @@ describe("PluginExecutionApprovals", () => {
 
     expect(approvals.isHydrated()).toBe(true);
     expect(approvals.isApproved("host-a", "alpha")).toBe(false);
-    expect(storage.values.has("@paseo:plugin-execution-approvals")).toBe(false);
+    expect(storage.values.get("@paseo:plugin-execution-approvals")).toBe("{not valid json");
   });
 
   it("preserves mutations made while storage hydration is still in flight", async () => {
@@ -341,7 +342,7 @@ describe("PluginExecutionApprovals", () => {
     await approvals.load();
     expect(approvals.isBypassEnabled()).toBe(false);
     expect(approvals.isApproved("host-a", "alpha")).toBe(true);
-    expect(storage.values.has("@paseo:plugin-execution-approval-bypass")).toBe(false);
+    expect(storage.values.get("@paseo:plugin-execution-approval-bypass")).toBe("{bad json");
 
     // Pre-hydration toggle wins over older stored value.
     const deferred = Promise.withResolvers<string | null>();
