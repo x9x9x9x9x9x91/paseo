@@ -719,7 +719,7 @@ test("the release program's sign gets the zip on stdin, its answer kept, its bus
   assert.match(unsigned.message, /: substrate-release: the signing of Paseo\.app failed$/);
 });
 
-test("the build runs on the plain Mac by default, never on one of Night's Max seats", () => {
+test("the build runs on the plain Mac by default, a Max seat whose lock it takes with no wait, never a mini", () => {
   const env = { ...process.env };
   delete env.PASEO_FORK_BUILD_HOSTS;
   const url = new URL("./release.mjs", import.meta.url).href;
@@ -735,10 +735,17 @@ test("the build runs on the plain Mac by default, never on one of Night's Max se
   assert.equal(read.status, 0, read.stderr);
   const hosts = JSON.parse(read.stdout);
   assert.deepEqual(hosts, ["almatest@sincoder"]);
-  assert.ok(hosts.every((host) => !maxSeat(host)));
+  assert.ok(hosts.every((host) => maxSeat(host)));
+  for (const host of hosts) {
+    const noWait = shellLine(["NS_MAX_LOCK_QUIET=0", "NSR_LOCK_WAIT_S=0", "NSR_POLL_S=1"]);
+    assert.ok(
+      hostLine(host, [], ["true"]).includes(`${noWait} "$HOME"/.local/bin/ns-with-max-lock `),
+      host,
+    );
+  }
 });
 
-test("a Max seat named by hand takes the run under its Max lock, any other host under the job's own", () => {
+test("a Max seat takes the run under its Max lock, the plain Mac's with no wait, any other host under the job's own", () => {
   for (const host of [
     "mini2",
     "mini3",
@@ -746,10 +753,13 @@ test("a Max seat named by hand takes the run under its Max lock, any other host 
     "alma@mini3",
     "mini3.local",
     "alma@mini4.ts.net",
+    "sincoder",
+    "almatest@sincoder",
+    "sincoder.local",
   ]) {
     assert.ok(maxSeat(host), host);
   }
-  for (const host of ["sincoder", "almatest@sincoder", "mini1", "mini22", "px1"]) {
+  for (const host of ["mini1", "mini22", "sincoder2", "px1"]) {
     assert.ok(!maxSeat(host), host);
   }
   const env = ["PATH=/usr/bin:/bin", "NS_LANE=guest:paseo-fork-release"];
@@ -758,8 +768,17 @@ test("a Max seat named by hand takes the run under its Max lock, any other host 
     hostLine("mini3", env, command),
     `cd 'Coding/_forks/paseo-release' && exec env ${shellLine(env)} "$HOME"/.local/bin/ns-with-max-lock ${shellLine(command)}`,
   );
+  // On the plain Mac a held lock, its static runs or a Max not Night's exit 75 at once, busy,
+  // rather than wait in the Max line while its CI is held off (ALM-7170).
+  const noWait = ["NS_MAX_LOCK_QUIET=0", "NSR_LOCK_WAIT_S=0", "NSR_POLL_S=1"];
+  for (const host of ["sincoder", "almatest@sincoder"]) {
+    assert.equal(
+      hostLine(host, env, command),
+      `cd 'Coding/_forks/paseo-release' && exec env ${shellLine([...env, ...noWait])} "$HOME"/.local/bin/ns-with-max-lock ${shellLine(command)}`,
+    );
+  }
   assert.equal(
-    hostLine("almatest@sincoder", env, command),
+    hostLine("px1", env, command),
     `cd 'Coding/_forks/paseo-release' && exec env ${shellLine(env)} '/usr/bin/lockf' '-t' '0' 'release.lock' ${shellLine(command)}`,
   );
 });
