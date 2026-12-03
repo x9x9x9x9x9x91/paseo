@@ -1989,7 +1989,10 @@ function resolveConflicts({ oldBase, newBase, runDir, cwd = BUILD, askAgent = co
     );
   }
   let resolved = 0;
-  for (let stop = 0; stop < 5 && rebaseInProgress(cwd); stop += 1) {
+  // No cap on the stops: each pass returns or moves the rebase on to a later commit, so the loop
+  // ends with the rebase, and a release that stops on more commits than a cap is ported in one
+  // run (ALM-7169).
+  while (rebaseInProgress(cwd)) {
     const files = unmergedFiles(runDir, cwd);
     if (files.length === 0) return { done: false, resolved, keepPart: true };
     const stopped = git(["rev-parse", "REBASE_HEAD"], { runDir, cwd });
