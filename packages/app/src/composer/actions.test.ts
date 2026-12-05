@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { createAgentQueueModel } from "@/agent-queue/model";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
 import { queuedItem, startAgentQueueDaemon } from "@/test/agent-queue-daemon";
-import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
+import {
+  __resetRecentlyPersistedForTests,
+  garbageCollectAttachments,
+  persistAttachmentFromBytes,
+} from "@/attachments/service";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import { FileUploadTooLargeError, RELAY_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
@@ -872,6 +876,8 @@ describe("enqueueComposerAgentMessage", () => {
         bytes: new Uint8Array([2]),
         mimeType: "image/png",
       });
+      // Past the fork's recent-save window, so only upstream's queued holds keep the files.
+      __resetRecentlyPersistedForTests();
       const client = createFakeSendClient();
 
       await enqueueComposerAgentMessage({
@@ -903,6 +909,7 @@ describe("enqueueComposerAgentMessage", () => {
       expect(fileSystem.files.size).toBe(0);
     } finally {
       __setAttachmentStoreForTests(null);
+      __resetRecentlyPersistedForTests();
     }
   });
 
