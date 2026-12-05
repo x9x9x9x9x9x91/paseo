@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
-import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
+import {
+  __resetRecentlyPersistedForTests,
+  garbageCollectAttachments,
+  persistAttachmentFromBytes,
+} from "@/attachments/service";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import type {
@@ -914,6 +918,8 @@ describe("enqueueComposerAgentMessage", () => {
         bytes: new Uint8Array([2]),
         mimeType: "image/png",
       });
+      // Past the fork's recent-save window, so only upstream's queued holds keep the files.
+      __resetRecentlyPersistedForTests();
       const client = createFakeSendClient();
 
       await enqueueComposerAgentMessage({
@@ -945,6 +951,7 @@ describe("enqueueComposerAgentMessage", () => {
       expect(fileSystem.files.size).toBe(0);
     } finally {
       __setAttachmentStoreForTests(null);
+      __resetRecentlyPersistedForTests();
     }
   });
 
