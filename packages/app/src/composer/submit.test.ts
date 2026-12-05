@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
 import {
+  __resetRecentlyPersistedForTests,
   garbageCollectAttachments,
   persistAttachmentFromBytes,
   readAttachmentBytes,
@@ -364,6 +365,8 @@ describe("submitAgentInput", () => {
         bytes: new Uint8Array([30, 40]),
         mimeType: "image/png",
       });
+      // Past the fork's recent-save window, so only upstream's queued holds keep the files.
+      __resetRecentlyPersistedForTests();
 
       let draftAttachments: UserComposerAttachment[] = [
         { kind: "image", metadata: first },
@@ -421,6 +424,7 @@ describe("submitAgentInput", () => {
       await expect(readAttachmentBytes(second)).resolves.toEqual(new Uint8Array([30, 40]));
     } finally {
       __setAttachmentStoreForTests(null);
+      __resetRecentlyPersistedForTests();
     }
   });
 
@@ -440,6 +444,8 @@ describe("submitAgentInput", () => {
         bytes: new Uint8Array([7, 8, 9]),
         mimeType: "image/png",
       });
+      // Past the fork's recent-save window, so only upstream's queued holds keep the files.
+      __resetRecentlyPersistedForTests();
       let draftAttachments: UserComposerAttachment[] = [{ kind: "image", metadata: image }];
       let revision = 0;
 
@@ -469,6 +475,7 @@ describe("submitAgentInput", () => {
       expect(fileSystem.files.size).toBe(0);
     } finally {
       __setAttachmentStoreForTests(null);
+      __resetRecentlyPersistedForTests();
     }
   });
 });
