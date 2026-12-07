@@ -18,12 +18,13 @@ import {
 import { createPortal } from "react-dom";
 import { FadeIn } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
-import { TextQuote } from "lucide-react-native";
+import TextQuote from "lucide-react-native/icons/text-quote";
 import { useTranslation } from "react-i18next";
 import { computePosition, type Alignment, type Rect, type Size } from "@/components/ui/anchor";
 import { Button } from "@/components/ui/button";
 import { FloatingSurface, type FloatingSurfaceProps } from "@/components/ui/floating";
-import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { resolveKeyboardFocusScope } from "@/keyboard/focus-scope";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
@@ -307,9 +308,10 @@ function QuoteNoteBox({
       surfaceRef={setSurface}
       testID="assistant-selection-quote-note"
     >
-      <EditingTextInput
+      <FormTextInput
         ref={inputRef}
         multiline
+        numberOfLines={3}
         accessibilityLabel={t("agentStream.quote.noteLabel")}
         placeholder={t("agentStream.quote.notePlaceholder")}
         placeholderTextColor={styles.placeholder.color}
@@ -496,19 +498,11 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[2],
     gap: theme.spacing[1.5],
   },
+  // FormTextInput draws the frame; the box keeps three lines of the chat's text size.
   noteInput: {
-    height: theme.fontSize.content * 1.4 * 3 + theme.spacing[2] * 2,
-    color: theme.colors.foreground,
-    backgroundColor: theme.colors.surface1,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius.md,
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
+    height: theme.fontSize.content * 1.4 * 3 + theme.spacing[3] * 2 + theme.borderWidth[1] * 2,
     fontSize: theme.fontSize.content,
     lineHeight: theme.fontSize.content * 1.4,
-    outlineWidth: 0,
-    outlineColor: "transparent",
   },
   placeholder: {
     color: theme.colors.foregroundMuted,
