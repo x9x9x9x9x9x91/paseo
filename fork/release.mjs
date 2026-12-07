@@ -139,6 +139,8 @@ export const TOOLS_PARTS = new Set([
   "upstreamPullsLanded",
   "closedPulls",
   "UPSTREAM_FLAKES",
+  "flakesOn",
+  "staleFlakesNote",
   "skipPattern",
   "gateSteps",
   "retriedPasses",
@@ -981,16 +983,27 @@ function runSteps(steps, { runDir, env }) {
 
 /**
  * Upstream app tests the app-unit step leaves out by name, each a timing flake on the build Macs
- * that a retry does not cover, and each with its reason and row.
+ * that a retry does not cover, with the upstream tag it was measured on, its reason and row. An
+ * entry is left out only on its own tag, so the next upstream release runs the test again: green,
+ * the entry goes; red, it is measured anew on that tag (flakesOn, ALM-7514).
  */
 export const UPSTREAM_FLAKES = [
-  // terminal-find.browser.test.ts counts xterm's parser turns in 350 ms and wants more than one;
-  // it failed 3 of 5 runs alone on mini2, its one turn likely a fast Mac's (ALM-6950).
-  "preserves inspection through multiple real parser turns of queued output",
   // tooltip.browser.test.tsx wants a focused tooltip's gap within half a pixel of its offset; on
   // sincoder upstream's own v0.20.0 measures 5 for 6, 3 of 3 runs (ALM-7498).
-  "keeps a focused tooltip anchored while its trigger is visible",
+  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.0" },
 ];
+
+/**
+ * The UPSTREAM_FLAKES entries a run on upstream's `tag` leaves out (`skip`, their names) and the
+ * ones it runs again (`stale`), measured on another tag; a run with no tag leaves none out
+ * (ALM-7514).
+ */
+export function flakesOn(tag, flakes = UPSTREAM_FLAKES) {
+  return {
+    skip: flakes.filter((flake) => flake.tag === tag).map((flake) => flake.name),
+    stale: flakes.filter((flake) => flake.tag !== tag),
+  };
+}
 
 /**
  * A vitest `--testNamePattern` that matches every test whose full name contains none of `names`,
@@ -1011,10 +1024,12 @@ export function skipPattern(names) {
  * test once more (vitest's `--retry=1`), so one upstream timing flake does not fail a run while a
  * test that fails twice still does (ALM-4585); the verbose reporter marks each test that needed
  * its retry, for retriedPasses. A flake that fails both tries on the build Macs is left out by
- * name instead (UPSTREAM_FLAKES, skipPattern, ALM-6950); with none listed, no name is left out.
+ * name instead (UPSTREAM_FLAKES, skipPattern, ALM-6950), on upstream's `tag` it was measured on
+ * only (flakesOn, ALM-7514); with none for the tag, no name is left out.
  */
-export function gateSteps(specs, flakes = UPSTREAM_FLAKES) {
-  const skip = flakes.length > 0 ? [`--testNamePattern=${skipPattern(flakes)}`] : [];
+export function gateSteps(specs, tag, flakes = UPSTREAM_FLAKES) {
+  const { skip: names } = flakesOn(tag, flakes);
+  const skip = names.length > 0 ? [`--testNamePattern=${skipPattern(names)}`] : [];
   const steps = [
     // The browser the app's tests and the specs need, which moves with upstream's Playwright.
     ["playwright", "npx", ["playwright", "install", "chromium"]],
@@ -1059,10 +1074,41 @@ export function retriedPasses(stepLog) {
     .map((line) => line.replace(/^\s*✓\s+/, "").trim());
 }
 
-function gate({ runDir, env, specs }) {
+/**
+ * What a run on upstream's `tag` says of the UPSTREAM_FLAKES entries measured on another tag,
+ * which its app-unit step runs again: a line for the log, and the same with what to do for a
+ * failed app-unit's message, so its reader measures the test anew on `tag` or drops the entry;
+ * both empty when no entry is stale (ALM-7514).
+ */
+export function staleFlakesNote(tag, flakes = UPSTREAM_FLAKES) {
+  const { stale } = flakesOn(tag, flakes);
+  if (stale.length === 0) return { log: "", failure: "" };
+  const named = stale.map((flake) => `"${flake.name}" (measured on ${flake.tag})`).join(", ");
+  const on = tag ?? "the run's tag, which its job did not name";
+  const ran = `UPSTREAM_FLAKES entries app-unit ran again on ${on}: ${named}`;
+  return {
+    log: ran,
+    failure: `${ran}; one that failed here is measured anew on ${on} and its entry given that tag, or fixed, and one that passed leaves the list (fork/README.md, The job)`,
+  };
+}
+
+/** The build host's checks (gateSteps) on the candidate of upstream's `tag`. */
+function gate({ runDir, env, specs, tag }) {
   if (specs.length === 0) log("  e2e skipped: the branch does not change the app");
-  for (const step of gateSteps(specs)) {
-    runSteps([step], { runDir, env });
+  const stale = staleFlakesNote(tag);
+  if (stale.log) log(`  ${stale.log}`);
+  for (const step of gateSteps(specs, tag)) {
+    try {
+      runSteps([step], { runDir, env });
+    } catch (error) {
+      if (step[0] !== "app-unit" || !stale.failure || !(error instanceof StepFailure)) throw error;
+      throw new StepFailure(
+        error.step,
+        `${error.message}\n${stale.failure}`,
+        error.logFile,
+        error.outside,
+      );
+    }
     if (step[0] !== "app-unit") continue;
     for (const test of retriedPasses(readFileSync(path.join(runDir, "app-unit.log"), "utf8"))) {
       log(`  app-unit passed on its retry: ${test}`);
@@ -2489,7 +2535,7 @@ function work({ ctx, options, plan, runDir }) {
     return retire({ ctx, options, runDir, reason: `no feature commit left on ${ctx.latestTag}` });
   }
   checkScope(ctx.latestTag, { runDir });
-  const checks = { specs: branchSpecs(ctx.latestTag, { runDir }) };
+  const checks = { specs: branchSpecs(ctx.latestTag, { runDir }), tag: ctx.latestTag };
   // A replay that leaves out a superseded commit makes a new app, whatever the head changed.
   const gateOnly = plan === "gate" && !rebasing;
   // A port the rebase wrote is formatted on the build host before the gate (formatPort).
