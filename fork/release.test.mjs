@@ -1824,14 +1824,15 @@ test("the app's unit tests try a failed test once more, and the e2e step runs on
 });
 
 test("the app-unit step leaves out only the upstream flakes it names", () => {
-  const pattern = new RegExp(skipPattern(UPSTREAM_FLAKES.map((flake) => flake.name)));
   const names = UPSTREAM_FLAKES.map((flake) => flake.name);
+  const pattern = new RegExp(skipPattern(names));
+  const listed = new Set(names);
   const flake = "preserves inspection through multiple real parser turns of queued output";
-  assert.ok(names.includes(flake));
+  assert.ok(listed.has(flake));
   assert.equal(pattern.test(flake), false);
   assert.equal(pattern.test(`terminal find ${flake}`), false);
   const tooltip = "keeps a focused tooltip anchored while its trigger is visible";
-  assert.ok(names.includes(tooltip));
+  assert.ok(listed.has(tooltip));
   assert.equal(pattern.test(tooltip), false);
   assert.equal(
     pattern.test("dismisses a hovered tooltip only when its own container scrolls"),
