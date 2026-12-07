@@ -177,8 +177,8 @@ test("a change to the job's own parts or comments changes no app, one to its bui
 
 test("a new part is the app's until the job lists it, and listing an old part lets no change pass", () => {
   const helper = jobWith(
-    "function gate({ runDir, env, specs }) {",
-    "function gateHelper() {\n  return 1;\n}\n\nfunction gate({ runDir, env, specs }) {",
+    "function gate({ runDir, env, specs, tag }) {",
+    "function gateHelper() {\n  return 1;\n}\n\nfunction gate({ runDir, env, specs, tag }) {",
   );
   assert.deepEqual(appChanges(JOB, helper), ["gateHelper"]);
   const list = "export const TOOLS_PARTS = new Set([";
