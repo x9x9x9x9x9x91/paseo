@@ -71,7 +71,13 @@ import {
   staleFlakesNote,
   withoutTrailers,
 } from "./release.mjs";
-import { FORK_IDENTITY, designatedRequirement, optionsFromPlan, signPlan } from "./sign-mac.cjs";
+import {
+  FORK_IDENTITY,
+  designatedRequirement,
+  optionsFromPlan,
+  sign as signHook,
+  signPlan,
+} from "./sign-mac.cjs";
 
 test("only plain vX.Y.Z tags are stable", () => {
   assert.deepEqual(parseStableTag("v0.11.4"), [0, 11, 4]);
@@ -1932,6 +1938,7 @@ function fakeApp(root) {
     "Contents/Info.plist",
     "Contents/MacOS/Paseo",
     "Contents/Frameworks/Paseo Helper.app/Contents/MacOS/Paseo Helper",
+    "Contents/Frameworks/Paseo Helper (Plugin).app/Contents/MacOS/Paseo Helper (Plugin)",
     "Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
     "Contents/Resources/app.asar",
     "Contents/PlugIns/Skipped.plugin/Contents/MacOS/Skipped",
@@ -2002,6 +2009,90 @@ test("the build Mac's signing plan gives the signing Mac every path's options fr
   assert.equal(helper.requirements, undefined);
   assert.equal(signing.ignore(path.join(app, "Contents/PlugIns/Skipped.plugin")), true);
   assert.equal(signing.ignore(path.join(app, "Contents/MacOS/Paseo")), false);
+});
+
+const TREE_DESKTOP = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "packages",
+  "desktop",
+);
+
+/**
+ * A desktop project as the build hands the hook one: upstream's own mac.sign hook of this tree,
+ * when `withHook`, and a stand-in osx-sign whose version the plan records.
+ */
+function desktopProject(root, { withHook }) {
+  const project = path.join(root, "desktop");
+  const signer = path.join(project, "node_modules", "@electron", "osx-sign");
+  mkdirSync(signer, { recursive: true });
+  writeFileSync(
+    path.join(signer, "package.json"),
+    JSON.stringify({ name: "@electron/osx-sign", version: "1.3.3", main: "index.js" }),
+  );
+  writeFileSync(path.join(signer, "index.js"), "exports.signAsync = async () => {};\n");
+  if (withHook) {
+    const upstream = path.join(TREE_DESKTOP, "scripts", "mac-sign.js");
+    mkdirSync(path.join(project, "scripts"));
+    writeFileSync(
+      path.join(project, "scripts", "mac-sign.js"),
+      `module.exports = require(${JSON.stringify(upstream)});\n`,
+    );
+  }
+  return project;
+}
+
+test("the build Mac's plan gives upstream's Plugin helper the entitlements upstream's own signing hook gives it", async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "fork-plugin-"));
+  const saved = process.env.PASEO_FORK_SIGN_PLAN;
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    if (saved === undefined) delete process.env.PASEO_FORK_SIGN_PLAN;
+    else process.env.PASEO_FORK_SIGN_PLAN = saved;
+  });
+  const app = fakeApp(path.join(root, "build"));
+  const entitlements = path.join(root, "entitlements.mac.plist");
+  const inherit = path.join(root, "entitlements.mac.inherit.plist");
+  writeFileSync(entitlements, "<plist>the app's</plist>");
+  writeFileSync(inherit, "<plist>inherited</plist>");
+  const options = {
+    app,
+    type: "distribution",
+    platform: "darwin",
+    version: "44.2.0",
+    optionsForFile: (file) => ({
+      entitlements: file === app ? entitlements : inherit,
+      hardenedRuntime: true,
+    }),
+  };
+  const planFor = async (withHook) => {
+    const project = desktopProject(path.join(root, withHook ? "hook" : "none"), { withHook });
+    process.env.PASEO_FORK_SIGN_PLAN = path.join(project, "plan.json");
+    await signHook(options, { appInfo: { id: "sh.paseo.desktop" }, projectDir: project });
+    const plan = JSON.parse(readFileSync(process.env.PASEO_FORK_SIGN_PLAN, "utf8"));
+    return (relative) => plan.options[plan.byPath[relative] ?? plan.defaultIndex];
+  };
+  const pluginHelper = "Contents/Frameworks/Paseo Helper (Plugin).app";
+  const plugin = readFileSync(
+    path.join(TREE_DESKTOP, "build", "entitlements.mac.plugin.plist"),
+    "utf8",
+  );
+
+  const hooked = await planFor(true);
+  for (const relative of [pluginHelper, `${pluginHelper}/Contents/MacOS/Paseo Helper (Plugin)`]) {
+    assert.deepEqual(hooked(relative).entitlements, {
+      file: "entitlements.mac.plugin.plist",
+      text: plugin,
+    });
+  }
+  const helper = hooked("Contents/Frameworks/Paseo Helper.app");
+  assert.equal(helper.entitlements.text, "<plist>inherited</plist>");
+  assert.equal(hooked("").entitlements.text, "<plist>the app's</plist>");
+  assert.equal(hooked("").requirements, `=${designatedRequirement("sh.paseo.desktop")}`);
+
+  // a tree with no hook of upstream's signs with electron-builder's options alone
+  const plain = await planFor(false);
+  assert.equal(plain(pluginHelper).entitlements.text, "<plist>inherited</plist>");
 });
 
 test("a run waits while Ableton Live is open, by pgrep's exact process name", () => {
