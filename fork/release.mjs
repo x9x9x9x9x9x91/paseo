@@ -989,8 +989,8 @@ function runSteps(steps, { runDir, env }) {
  */
 export const UPSTREAM_FLAKES = [
   // tooltip.browser.test.tsx wants a focused tooltip's gap within half a pixel of its offset; on
-  // sincoder upstream's own v0.20.0 measures 5 for 6, 3 of 3 runs (ALM-7498).
-  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.0" },
+  // sincoder upstream's own v0.20.1 measures 5 for 6, 5 of 5 runs (ALM-7522; v0.20.0, ALM-7498).
+  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.1" },
 ];
 
 /**
