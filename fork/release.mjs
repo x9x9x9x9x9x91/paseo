@@ -988,12 +988,6 @@ function runSteps(steps, { runDir, env }) {
  * the entry goes; red, it is measured anew on that tag (flakesOn, ALM-7514).
  */
 export const UPSTREAM_FLAKES = [
-  // terminal-find.browser.test.ts counts xterm's parser turns in 350 ms and wants more than one;
-  // it failed 3 of 5 runs alone on mini2, its one turn likely a fast Mac's (ALM-6950).
-  {
-    name: "preserves inspection through multiple real parser turns of queued output",
-    tag: "v0.17.5",
-  },
   // tooltip.browser.test.tsx wants a focused tooltip's gap within half a pixel of its offset; on
   // sincoder upstream's own v0.20.0 measures 5 for 6, 3 of 3 runs (ALM-7498).
   { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.0" },

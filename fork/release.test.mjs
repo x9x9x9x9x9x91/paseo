@@ -145,7 +145,10 @@ test("a change to the job's own parts or comments changes no app, one to its bui
     `  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.0" },\n  { name: "another flake", tag: "v0.20.1" },`,
   );
   assert.deepEqual(appChanges(JOB, flakes), []);
-  const retagged = jobWith(`    tag: "v0.17.5",`, `    tag: "v0.20.0",`);
+  const retagged = jobWith(
+    `trigger is visible", tag: "v0.20.0" },`,
+    `trigger is visible", tag: "v0.20.1" },`,
+  );
   assert.deepEqual(appChanges(JOB, retagged), []);
   const pattern = jobWith("return `^(?!.*(?:", "return `^(?!(?:");
   assert.deepEqual(appChanges(JOB, pattern), []);
@@ -1827,13 +1830,14 @@ test("the app-unit step leaves out only the upstream flakes it names", () => {
   const names = UPSTREAM_FLAKES.map((flake) => flake.name);
   const pattern = new RegExp(skipPattern(names));
   const listed = new Set(names);
-  const flake = "preserves inspection through multiple real parser turns of queued output";
-  assert.ok(listed.has(flake));
-  assert.equal(pattern.test(flake), false);
-  assert.equal(pattern.test(`terminal find ${flake}`), false);
   const tooltip = "keeps a focused tooltip anchored while its trigger is visible";
   assert.ok(listed.has(tooltip));
   assert.equal(pattern.test(tooltip), false);
+  assert.equal(pattern.test(`tooltip ${tooltip}`), false);
+  // A test off the list runs.
+  const terminalFind = "preserves inspection through multiple real parser turns of queued output";
+  assert.equal(listed.has(terminalFind), false);
+  assert.equal(pattern.test(terminalFind), true);
   assert.equal(
     pattern.test("dismisses a hovered tooltip only when its own container scrolls"),
     true,
