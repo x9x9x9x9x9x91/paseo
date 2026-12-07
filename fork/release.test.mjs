@@ -1818,7 +1818,8 @@ test("the app's unit tests try a failed test once more, and the e2e step runs on
   ];
   assert.deepEqual(byStep([], "v0.20.0", [])["app-unit"], all);
   assert.deepEqual(byStep([], "v0.20.1", [{ name: "a flake", tag: "v0.20.0" }])["app-unit"], all);
-  assert.deepEqual(byStep([], undefined, [{ name: "a flake", tag: "v0.20.0" }])["app-unit"], all);
+  const noTag = gateSteps([], undefined, [{ name: "a flake", tag: "v0.20.0" }]);
+  assert.deepEqual(noTag.find(([step]) => step === "app-unit").slice(1), all);
   assert.equal(byStep([]).e2e, undefined);
 });
 
