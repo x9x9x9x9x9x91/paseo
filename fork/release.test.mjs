@@ -1815,6 +1815,13 @@ test("the app-unit step leaves out only the upstream flakes it names", () => {
   assert.ok(UPSTREAM_FLAKES.includes(flake));
   assert.equal(pattern.test(flake), false);
   assert.equal(pattern.test(`terminal find ${flake}`), false);
+  const tooltip = "keeps a focused tooltip anchored while its trigger is visible";
+  assert.ok(UPSTREAM_FLAKES.includes(tooltip));
+  assert.equal(pattern.test(tooltip), false);
+  assert.equal(
+    pattern.test("dismisses a hovered tooltip only when its own container scrolls"),
+    true,
+  );
   assert.equal(
     pattern.test("closing Find cancels pending refreshes without clearing old or new selections"),
     true,
