@@ -9,9 +9,10 @@
 //
 // The job builds on a test Mac, which holds no signing key, and signs on the signing Mac, which
 // holds it. So on the build Mac the hook signs nothing: with PASEO_FORK_SIGN_PLAN set it writes
-// what electron-builder asked for, every path's options and what to leave unsigned, to that file.
-// The signing Mac then signs the same bundle from the plan (`node sign-mac.cjs sign <app> <plan>`)
-// with the same @electron/osx-sign, so no rule of electron-builder's is copied here.
+// what electron-builder and upstream's own signing hook (withUpstreamHook) asked for, every path's
+// options and what to leave unsigned, to that file. The signing Mac then signs the same bundle
+// from the plan (`node sign-mac.cjs sign <app> <plan>`) with the same @electron/osx-sign, so no
+// rule of electron-builder's or upstream's is copied here.
 const {
   existsSync,
   lstatSync,
@@ -182,22 +183,44 @@ function packageVersion(name, from) {
   throw new Error(`no package.json for ${name} above ${from}`);
 }
 
+/**
+ * Upstream's own `mac.sign` hook in the tree being built (packages/desktop/scripts/mac-sign.js),
+ * which the job's `-c.mac.sign` replaces: its per-file options (the Plugin helper's entitlements
+ * since v0.20.0) reach `forkSign` through its `createMacSigner`, so no rule of it is copied here
+ * (ALM-7522). A tree with no such hook signs with electron-builder's options alone; one whose hook
+ * has no `createMacSigner` fails the build, as signing without its options would ship an app
+ * upstream's smoke refuses.
+ */
+function withUpstreamHook(projectDir, forkSign) {
+  const hook = path.join(projectDir, "scripts", "mac-sign.js");
+  if (!existsSync(hook)) return forkSign;
+  const { createMacSigner } = require(hook);
+  if (typeof createMacSigner !== "function") {
+    throw new Error(`${hook} has no createMacSigner, so the fork cannot sign with its options`);
+  }
+  return createMacSigner({ signAsync: forkSign, maxAttempts: 1 });
+}
+
 async function sign(options, packager) {
   const planFile = process.env.PASEO_FORK_SIGN_PLAN;
   if (planFile) {
-    const plan = signPlan(options, {
-      identifier: packager.appInfo.id,
-      osxSignVersion: packageVersion(OSX_SIGN, packager.projectDir),
-    });
-    writeFileSync(planFile, `${JSON.stringify(plan, null, 2)}\n`);
-    return;
+    const writePlan = async (opts) => {
+      const plan = signPlan(opts, {
+        identifier: packager.appInfo.id,
+        osxSignVersion: packageVersion(OSX_SIGN, packager.projectDir),
+      });
+      writeFileSync(planFile, `${JSON.stringify(plan, null, 2)}\n`);
+    };
+    return withUpstreamHook(packager.projectDir, writePlan)(options);
   }
   // This file runs from the job's own checkout; the signer comes from the tree being built.
   const { signAsync } = require(require.resolve(OSX_SIGN, { paths: [packager.projectDir] }));
-  return signAsync({
-    ...options,
-    optionsForFile: withAppRequirement(options.optionsForFile, options.app, packager.appInfo.id),
-  });
+  const signHere = (opts) =>
+    signAsync({
+      ...opts,
+      optionsForFile: withAppRequirement(opts.optionsForFile, opts.app, packager.appInfo.id),
+    });
+  return withUpstreamHook(packager.projectDir, signHere)(options);
 }
 
 /** The signing Mac's half: sign `app` from the build Mac's plan, osx-sign in `signerDir`. */
@@ -231,6 +254,7 @@ if (require.main === module) {
 }
 
 exports.sign = sign;
+exports.withUpstreamHook = withUpstreamHook;
 exports.signPlan = signPlan;
 exports.optionsFromPlan = optionsFromPlan;
 exports.designatedRequirement = designatedRequirement;
