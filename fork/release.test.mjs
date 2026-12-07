@@ -67,6 +67,8 @@ import {
   TOOLS_PARTS,
   topLevelParts,
   UPSTREAM_FLAKES,
+  flakesOn,
+  staleFlakesNote,
   withoutTrailers,
 } from "./release.mjs";
 import { FORK_IDENTITY, designatedRequirement, optionsFromPlan, signPlan } from "./sign-mac.cjs";
@@ -139,10 +141,12 @@ test("a change to the job's own parts or comments changes no app, one to its bui
   const retry = jobWith(`"--retry=1"`, `"--retry=2"`);
   assert.deepEqual(appChanges(JOB, retry), []);
   const flakes = jobWith(
-    `"preserves inspection through multiple real parser turns of queued output",`,
-    `"preserves inspection through multiple real parser turns of queued output",\n  "another flake",`,
+    `  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.0" },`,
+    `  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.0" },\n  { name: "another flake", tag: "v0.20.1" },`,
   );
   assert.deepEqual(appChanges(JOB, flakes), []);
+  const retagged = jobWith(`    tag: "v0.17.5",`, `    tag: "v0.20.0",`);
+  assert.deepEqual(appChanges(JOB, retagged), []);
   const pattern = jobWith("return `^(?!.*(?:", "return `^(?!(?:");
   assert.deepEqual(appChanges(JOB, pattern), []);
   const comment = jobWith("// The fork's own commits", "// The fork's very own commits");
@@ -1555,7 +1559,12 @@ test("the port the build host formats is the head the signing Mac takes and push
   // The signing Mac's clone stands at the candidate it sent, as the formatter left it alone.
   const cloned = spawnSync("git", ["clone", "-q", repo, path.join(signRoot, "build")]);
   assert.equal(cloned.status, 0, String(cloned.stderr));
-  const job = { version: "0.11.4-fork.1", owner: "fork", nodeMajor: 22, checks: { specs: [] } };
+  const job = {
+    version: "0.11.4-fork.1",
+    owner: "fork",
+    nodeMajor: 22,
+    checks: { specs: [], tag: "v0.11.4" },
+  };
   writeFileSync(
     path.join(hostRoot, "runs", runName, "host-job.json"),
     JSON.stringify({ ...job, formatOnto: "v0.11.4" }),
@@ -1781,8 +1790,8 @@ test("the build hands electron-builder the signing hook and the ad-hoc identity"
 });
 
 test("the app's unit tests try a failed test once more, and the e2e step runs only the branch's specs", () => {
-  const byStep = (specs) =>
-    Object.fromEntries(gateSteps(specs).map(([step, ...rest]) => [step, rest]));
+  const byStep = (specs, tag = "v0.20.0", flakes = undefined) =>
+    Object.fromEntries(gateSteps(specs, tag, flakes).map(([step, ...rest]) => [step, rest]));
   const withSpecs = byStep(["e2e/browser/a.spec.ts"]);
   assert.deepEqual(withSpecs["app-unit"], [
     "npm",
@@ -1793,30 +1802,35 @@ test("the app's unit tests try a failed test once more, and the e2e step runs on
       "--",
       "--retry=1",
       "--reporter=verbose",
-      `--testNamePattern=${skipPattern(UPSTREAM_FLAKES)}`,
+      `--testNamePattern=${skipPattern(flakesOn("v0.20.0").skip)}`,
     ],
   ]);
   assert.deepEqual(withSpecs.e2e, [
     "npm",
     ["run", "test:e2e", "--workspace=@getpaseo/app", "--", "e2e/browser/a.spec.ts"],
   ]);
-  assert.equal(gateSteps([]).at(-1)[0], "two-way-audio");
-  // With no flake listed, app-unit leaves no test out: an empty pattern would match none.
-  assert.deepEqual(
-    Object.fromEntries(gateSteps([], []).map(([step, ...rest]) => [step, rest]))["app-unit"],
-    ["npm", ["run", "test", "--workspace=@getpaseo/app", "--", "--retry=1", "--reporter=verbose"]],
-  );
+  assert.equal(gateSteps([], "v0.20.0").at(-1)[0], "two-way-audio");
+  // With no flake listed for the run's tag, or no tag named, app-unit leaves no test out: an
+  // empty pattern would match none.
+  const all = [
+    "npm",
+    ["run", "test", "--workspace=@getpaseo/app", "--", "--retry=1", "--reporter=verbose"],
+  ];
+  assert.deepEqual(byStep([], "v0.20.0", [])["app-unit"], all);
+  assert.deepEqual(byStep([], "v0.20.1", [{ name: "a flake", tag: "v0.20.0" }])["app-unit"], all);
+  assert.deepEqual(byStep([], undefined, [{ name: "a flake", tag: "v0.20.0" }])["app-unit"], all);
   assert.equal(byStep([]).e2e, undefined);
 });
 
 test("the app-unit step leaves out only the upstream flakes it names", () => {
-  const pattern = new RegExp(skipPattern(UPSTREAM_FLAKES));
+  const pattern = new RegExp(skipPattern(UPSTREAM_FLAKES.map((flake) => flake.name)));
+  const names = UPSTREAM_FLAKES.map((flake) => flake.name);
   const flake = "preserves inspection through multiple real parser turns of queued output";
-  assert.ok(UPSTREAM_FLAKES.includes(flake));
+  assert.ok(names.includes(flake));
   assert.equal(pattern.test(flake), false);
   assert.equal(pattern.test(`terminal find ${flake}`), false);
   const tooltip = "keeps a focused tooltip anchored while its trigger is visible";
-  assert.ok(UPSTREAM_FLAKES.includes(tooltip));
+  assert.ok(names.includes(tooltip));
   assert.equal(pattern.test(tooltip), false);
   assert.equal(
     pattern.test("dismisses a hovered tooltip only when its own container scrolls"),
@@ -1834,6 +1848,53 @@ test("the app-unit step leaves out only the upstream flakes it names", () => {
   // A list with no name, or with an empty one, would match no test at all.
   assert.throws(() => skipPattern([]));
   assert.throws(() => skipPattern(["named", " "]));
+});
+
+test("an upstream flake is left out only on the upstream tag it was measured on", () => {
+  // Every entry names its test and the upstream tag it was measured on.
+  for (const entry of UPSTREAM_FLAKES) {
+    assert.deepEqual(Object.keys(entry).sort(), ["name", "tag"]);
+    assert.ok(entry.name.trim());
+    assert.match(entry.tag, /^v\d+\.\d+\.\d+$/);
+  }
+  const flakes = [
+    { name: "old flake", tag: "v0.19.3" },
+    { name: "new flake", tag: "v0.20.0" },
+  ];
+  assert.deepEqual(flakesOn("v0.20.0", flakes), {
+    skip: ["new flake"],
+    stale: [{ name: "old flake", tag: "v0.19.3" }],
+  });
+  // At the next upstream release every entry runs again.
+  assert.deepEqual(flakesOn("v0.20.1", flakes), { skip: [], stale: flakes });
+  assert.deepEqual(flakesOn(undefined, flakes), { skip: [], stale: flakes });
+  // The skip pattern on the newer tag runs the older tag's flake.
+  const appUnit = gateSteps([], "v0.20.0", flakes).find(([step]) => step === "app-unit");
+  const pattern = new RegExp(appUnit[2].at(-1).replace(/^--testNamePattern=/, ""));
+  assert.equal(pattern.test("new flake"), false);
+  assert.equal(pattern.test("old flake"), true);
+});
+
+test("the gate names each upstream flake it runs again, and in app-unit's failure what to do", () => {
+  const flakes = [
+    { name: "old flake", tag: "v0.19.3" },
+    { name: "new flake", tag: "v0.20.0" },
+  ];
+  const note = staleFlakesNote("v0.20.0", flakes);
+  assert.equal(
+    note.log,
+    'UPSTREAM_FLAKES entries app-unit ran again on v0.20.0: "old flake" (measured on v0.19.3)',
+  );
+  assert.ok(note.failure.startsWith(note.log));
+  assert.match(note.failure, /measured anew on v0\.20\.0/);
+  assert.match(note.failure, /leaves the list/);
+  assert.doesNotMatch(note.failure, /new flake/);
+  // On the tag every entry was measured on, nothing is said.
+  assert.deepEqual(staleFlakesNote("v0.20.0", [{ name: "new flake", tag: "v0.20.0" }]), {
+    log: "",
+    failure: "",
+  });
+  assert.match(staleFlakesNote(undefined, flakes).log, /did not name: "old flake".*"new flake"/);
 });
 
 test("the app-unit step's log names the tests that passed only on their retry", () => {
