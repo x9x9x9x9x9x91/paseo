@@ -2361,3 +2361,130 @@ test("a standing notice still waiting gives way to a newer one under its key", (
     ["closed", "older", "out"],
   );
 });
+
+// keepSigned, readKept and dropKept in a child process, whose job folder (PASEO_FORK_ROOT) is the
+// test's own, as their log and paths are the job's.
+const KEEP_RUN = `
+const { spawnSync } = await import("node:child_process");
+const { existsSync, readFileSync, rmSync } = await import("node:fs");
+const path = await import("node:path");
+const { keepSigned, readKept, dropKept } = await import(process.env.JOB_URL);
+const { root, runDir, ctx, job } = JSON.parse(process.env.RUN);
+const ref = () =>
+  spawnSync("git", ["rev-parse", "-q", "--verify", "refs/fork/kept-signed"], {
+    cwd: path.join(root, "build"),
+    encoding: "utf8",
+  }).stdout.trim();
+keepSigned({ ctx, runDir, job, handover: false, features: ["feat(app): the fork's a"] });
+const kept = readKept();
+const keptRef = ref();
+// tryWork drops the run's own heavy files; the kept app is outside them.
+rmSync(runDir, { recursive: true, force: true });
+const zip = path.join(root, "kept-signed-app.zip");
+const survived = existsSync(zip) ? readFileSync(zip, "utf8") : null;
+dropKept();
+process.stdout.write("\\n" + JSON.stringify({ kept, keptRef, survived, afterDrop: readKept(), refAfter: ref(), zipAfter: existsSync(zip) }) + "\\n");
+`;
+
+test("a signed app whose package half met a busy host is kept outside its run, for its candidate", (t) => {
+  const { repo, git } = upstreamRepo(t);
+  const out = (...args) => spawnSync("git", args, { cwd: repo, encoding: "utf8" }).stdout.trim();
+  git("checkout", "-q", "--detach");
+  const root = mkdtempSync(path.join(os.tmpdir(), "fork-kept-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  symlinkSync(repo, path.join(root, "build"));
+  const runDir = path.join(root, "runs", "2026-12-07T23-05-00");
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(path.join(runDir, "signed-app.zip"), "the signed app\n");
+  const ctx = {
+    candidate: "v0.20.1@445f82e81",
+    version: "0.20.1-fork.1",
+    host: "almatest@sincoder",
+    superseded: [],
+    resolvedBy: "agent",
+  };
+  const job = { version: ctx.version, owner: "fork", nodeMajor: 22, checks: null, formatOnto: null };
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", KEEP_RUN], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PASEO_FORK_ROOT: root,
+      JOB_URL: new URL("./release.mjs", import.meta.url).href,
+      RUN: JSON.stringify({ root, runDir, ctx, job }),
+    },
+  });
+  assert.equal(child.status, 0, `${child.stdout}${child.stderr}`);
+  const seen = JSON.parse(child.stdout.trim().split("\n").at(-1));
+  const head = out("rev-parse", "HEAD");
+  // The record names the candidate and version it is for and the head the host's clone must
+  // stand at for its package half, which the job for the next run carries.
+  assert.equal(seen.kept.candidate, ctx.candidate);
+  assert.equal(seen.kept.version, ctx.version);
+  assert.equal(seen.kept.host, ctx.host);
+  assert.equal(seen.kept.head, head);
+  assert.deepEqual(seen.kept.job, { ...job, head });
+  assert.equal(seen.kept.resolvedBy, "agent");
+  assert.deepEqual(seen.kept.features, ["feat(app): the fork's a"]);
+  assert.equal(seen.keptRef, head);
+  assert.equal(seen.survived, "the signed app\n");
+  // Dropped, it leaves no zip, record or ref.
+  assert.equal(seen.afterDrop, null);
+  assert.equal(seen.refAfter, "");
+  assert.equal(seen.zipAfter, false);
+});
+
+test("a kept app's package half packs only in the clone that built it", (t) => {
+  const { repo, git, write, commit } = upstreamRepo(t);
+  const out = (...args) => spawnSync("git", args, { cwd: repo, encoding: "utf8" }).stdout.trim();
+  const built = out("rev-parse", "HEAD");
+  write(".gitignore", "packages/desktop/release/\n");
+  commit("a later candidate");
+  const later = out("rev-parse", "HEAD");
+  git("checkout", "-q", "--detach");
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "fork-pack-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const hostRoot = path.join(scratch, "host");
+  const runName = "2026-12-08T00-00-00";
+  const runDir = path.join(hostRoot, "runs", runName);
+  mkdirSync(runDir, { recursive: true });
+  symlinkSync(repo, path.join(hostRoot, "build"));
+  const bin = path.join(scratch, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "brew"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(path.join(bin, "ditto"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const left = path.join(repo, "packages/desktop/release/left-by-the-build");
+  const pack = (head) => {
+    mkdirSync(path.dirname(left), { recursive: true });
+    writeFileSync(left, "the unsigned build's file\n");
+    const job = { version: "0.20.1-fork.1", owner: "fork", nodeMajor: 22 };
+    writeFileSync(
+      path.join(runDir, "host-job.json"),
+      JSON.stringify(head === undefined ? job : { ...job, head }),
+    );
+    const host = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL("./release.mjs", import.meta.url)), "--build-host", "package", runName],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PASEO_FORK_ROOT: hostRoot },
+      },
+    );
+    const result = JSON.parse(readFileSync(path.join(runDir, "host-result-package.json"), "utf8"));
+    return { status: host.status, result, packing: !existsSync(left) };
+  };
+  // The clone has moved on from the kept app's head: nothing is packed, and the signing Mac reads
+  // it as stale, never as the candidate's failure.
+  const moved = pack(built);
+  assert.equal(moved.status, 1);
+  assert.equal(moved.result.ok, false);
+  assert.equal(moved.result.stale, true);
+  assert.match(moved.result.message, new RegExp(`not the ${built}`));
+  assert.equal(moved.packing, false);
+  // At the kept app's head, or a fresh run's package half with no head, packing starts (the
+  // fixture's clone has no app to pack, so it fails later, and not as stale).
+  for (const head of [later, undefined]) {
+    const packed = pack(head);
+    assert.equal(packed.result.stale, undefined, JSON.stringify(packed.result));
+    assert.equal(packed.packing, true);
+  }
+});
