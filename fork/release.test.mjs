@@ -147,13 +147,13 @@ test("a change to the job's own parts or comments changes no app, one to its bui
   const retry = jobWith(`"--retry=1"`, `"--retry=2"`);
   assert.deepEqual(appChanges(JOB, retry), []);
   const flakes = jobWith(
-    `  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.0" },`,
-    `  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.0" },\n  { name: "another flake", tag: "v0.20.1" },`,
+    `  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.1" },`,
+    `  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.1" },\n  { name: "another flake", tag: "v0.20.2" },`,
   );
   assert.deepEqual(appChanges(JOB, flakes), []);
   const retagged = jobWith(
-    `trigger is visible", tag: "v0.20.0" },`,
     `trigger is visible", tag: "v0.20.1" },`,
+    `trigger is visible", tag: "v0.20.2" },`,
   );
   assert.deepEqual(appChanges(JOB, retagged), []);
   const pattern = jobWith("return `^(?!.*(?:", "return `^(?!(?:");
@@ -1799,7 +1799,7 @@ test("the build hands electron-builder the signing hook and the ad-hoc identity"
 });
 
 test("the app's unit tests try a failed test once more, and the e2e step runs only the branch's specs", () => {
-  const byStep = (specs, tag = "v0.20.0", flakes = undefined) =>
+  const byStep = (specs, tag = "v0.20.1", flakes = undefined) =>
     Object.fromEntries(gateSteps(specs, tag, flakes).map(([step, ...rest]) => [step, rest]));
   const withSpecs = byStep(["e2e/browser/a.spec.ts"]);
   assert.deepEqual(withSpecs["app-unit"], [
@@ -1811,7 +1811,7 @@ test("the app's unit tests try a failed test once more, and the e2e step runs on
       "--",
       "--retry=1",
       "--reporter=verbose",
-      `--testNamePattern=${skipPattern(flakesOn("v0.20.0").skip)}`,
+      `--testNamePattern=${skipPattern(flakesOn("v0.20.1").skip)}`,
     ],
   ]);
   assert.deepEqual(withSpecs.e2e, [
