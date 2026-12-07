@@ -1,6 +1,6 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { useActionRegistry } from "@/actions";
 import type { ComposerTextSource } from "@/composer/text-source";
-import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
 
 export interface ComposerQuote {
   quote: string;
@@ -47,16 +47,16 @@ export function ComposerQuoteProvider({
   target: ComposerQuoteTarget | null;
   children: ReactNode;
 }) {
-  const keyboardActionDispatcher = useKeyboardActionDispatcher();
+  const actionRegistry = useActionRegistry();
   const value = useMemo<ComposerQuoteContextValue | null>(
     () =>
       target && {
         addQuote: (input) => {
           target.setText(appendQuoteToDraft({ draft: target.textSource.getSnapshot(), ...input }));
-          keyboardActionDispatcher.dispatch({ id: "message-input.focus", scope: "message-input" });
+          actionRegistry.dispatch("paseo/message-input.focus");
         },
       },
-    [keyboardActionDispatcher, target],
+    [actionRegistry, target],
   );
 
   return <ComposerQuoteContext.Provider value={value}>{children}</ComposerQuoteContext.Provider>;
