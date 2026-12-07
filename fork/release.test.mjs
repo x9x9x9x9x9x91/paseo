@@ -75,7 +75,7 @@ import {
   FORK_IDENTITY,
   designatedRequirement,
   optionsFromPlan,
-  sign,
+  sign as signHook,
   signPlan,
 } from "./sign-mac.cjs";
 
@@ -2068,7 +2068,7 @@ test("the build Mac's plan gives upstream's Plugin helper the entitlements upstr
   const planFor = async (withHook) => {
     const project = desktopProject(path.join(root, withHook ? "hook" : "none"), { withHook });
     process.env.PASEO_FORK_SIGN_PLAN = path.join(project, "plan.json");
-    await sign(options, { appInfo: { id: "sh.paseo.desktop" }, projectDir: project });
+    await signHook(options, { appInfo: { id: "sh.paseo.desktop" }, projectDir: project });
     const plan = JSON.parse(readFileSync(process.env.PASEO_FORK_SIGN_PLAN, "utf8"));
     return (relative) => plan.options[plan.byPath[relative] ?? plan.defaultIndex];
   };
