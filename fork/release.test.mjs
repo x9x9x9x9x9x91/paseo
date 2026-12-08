@@ -68,6 +68,7 @@ import {
   topLevelParts,
   UPSTREAM_FLAKES,
   flakesOn,
+  flakeBlobs,
   staleFlakesNote,
   withoutTrailers,
 } from "./release.mjs";
@@ -147,15 +148,17 @@ test("a change to the job's own parts or comments changes no app, one to its bui
   const retry = jobWith(`"--retry=1"`, `"--retry=2"`);
   assert.deepEqual(appChanges(JOB, retry), []);
   const flakes = jobWith(
-    `  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.1" },`,
-    `  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.1" },\n  { name: "another flake", tag: "v0.20.2" },`,
+    `export const UPSTREAM_FLAKES = [\n`,
+    `export const UPSTREAM_FLAKES = [\n  { name: "another flake", tag: "v0.20.2" },\n`,
   );
   assert.deepEqual(appChanges(JOB, flakes), []);
   const retagged = jobWith(
-    `trigger is visible", tag: "v0.20.1" },`,
-    `trigger is visible", tag: "v0.20.2" },`,
+    `trigger is visible",\n    tag: "v0.20.1",`,
+    `trigger is visible",\n    tag: "v0.20.2",`,
   );
   assert.deepEqual(appChanges(JOB, retagged), []);
+  const reblobbed = jobWith(`"a9319e806546bde793197afca292ae9e7a9de8d6"`, `"${"0".repeat(40)}"`);
+  assert.deepEqual(appChanges(JOB, reblobbed), []);
   const pattern = jobWith("return `^(?!.*(?:", "return `^(?!(?:");
   assert.deepEqual(appChanges(JOB, pattern), []);
   const comment = jobWith("// The fork's own commits", "// The fork's very own commits");
@@ -1862,12 +1865,18 @@ test("the app-unit step leaves out only the upstream flakes it names", () => {
   assert.throws(() => skipPattern(["named", " "]));
 });
 
-test("an upstream flake is left out only on the upstream tag it was measured on", () => {
-  // Every entry names its test and the upstream tag it was measured on.
+test("an upstream flake with no files is left out only on the upstream tag it was measured on", () => {
+  // Every entry names its test, the upstream tag it was measured on and, when it has them, the
+  // files it was measured on with their full blob ids.
   for (const entry of UPSTREAM_FLAKES) {
-    assert.deepEqual(Object.keys(entry).sort(), ["name", "tag"]);
+    const keys = Object.keys(entry).sort();
+    assert.ok(["files,name,tag", "name,tag"].includes(keys.join(",")), keys.join(","));
     assert.ok(entry.name.trim());
     assert.match(entry.tag, /^v\d+\.\d+\.\d+$/);
+    for (const [file, blob] of Object.entries(entry.files ?? {})) {
+      assert.match(file, /^packages\/app\//);
+      assert.match(blob, /^[0-9a-f]{40}$/);
+    }
   }
   const flakes = [
     { name: "old flake", tag: "v0.19.3" },
@@ -1885,6 +1894,69 @@ test("an upstream flake is left out only on the upstream tag it was measured on"
   const pattern = new RegExp(appUnit[2].at(-1).replace(/^--testNamePattern=/, ""));
   assert.equal(pattern.test("new flake"), false);
   assert.equal(pattern.test("old flake"), true);
+});
+
+test("an upstream flake is left out on a later tag while its files are as it was measured on", () => {
+  const files = { "a.tsx": "1".repeat(40), "a.test.tsx": "2".repeat(40) };
+  const flakes = [
+    { name: "kept flake", tag: "v0.20.1", files },
+    { name: "bare flake", tag: "v0.20.1" },
+  ];
+  // Both files as measured: left out on v0.20.2 too, and with no tag named.
+  assert.deepEqual(flakesOn("v0.20.2", flakes, { ...files }), {
+    skip: ["kept flake"],
+    stale: [flakes[1]],
+  });
+  assert.deepEqual(flakesOn(undefined, flakes, { ...files }).skip, ["kept flake"]);
+  // Upstream changed one of them, or the checkout lacks one: it runs again.
+  const changed = { ...files, "a.tsx": "3".repeat(40) };
+  assert.deepEqual(flakesOn("v0.20.2", flakes, changed).stale, flakes);
+  const lacking = { "a.test.tsx": files["a.test.tsx"] };
+  assert.deepEqual(flakesOn("v0.20.2", flakes, lacking).stale, flakes);
+  // No blobs read: only the tag counts, as before.
+  assert.deepEqual(flakesOn("v0.20.2", flakes).stale, flakes);
+  assert.deepEqual(flakesOn("v0.20.1", flakes, changed).skip, ["kept flake", "bare flake"]);
+  // An entry that names no files is never left out by blobs.
+  assert.deepEqual(flakesOn("v0.20.2", [{ name: "empty", tag: "v0.20.1", files: {} }], files), {
+    skip: [],
+    stale: [{ name: "empty", tag: "v0.20.1", files: {} }],
+  });
+  // gateSteps and staleFlakesNote read the same blobs.
+  const appUnit = gateSteps([], "v0.20.2", flakes, files).find(([step]) => step === "app-unit");
+  const pattern = new RegExp(appUnit[2].at(-1).replace(/^--testNamePattern=/, ""));
+  assert.equal(pattern.test("kept flake"), false);
+  assert.equal(pattern.test("bare flake"), true);
+  const note = staleFlakesNote("v0.20.2", flakes, files);
+  assert.doesNotMatch(note.log, /kept flake/);
+  assert.match(note.log, /"bare flake" \(measured on v0\.20\.1\)/);
+  assert.match(note.failure, /blob ids/);
+  assert.deepEqual(staleFlakesNote("v0.20.2", [flakes[0]], files), { log: "", failure: "" });
+});
+
+test("a flake's files are read as the checkout holds them, a missing one left unread", (t) => {
+  const { repo, write } = upstreamRepo(t);
+  write("packages/app/a.tsx", "the code\n");
+  write("packages/app/a.test.tsx", "its test\n");
+  const blob = (text) =>
+    spawnSync("git", ["hash-object", "--stdin"], { input: text, encoding: "utf8" }).stdout.trim();
+  const flakes = [
+    { name: "one", tag: "v0.20.1", files: { "packages/app/a.tsx": "x" } },
+    {
+      name: "two",
+      tag: "v0.20.1",
+      files: {
+        "packages/app/a.tsx": "x",
+        "packages/app/a.test.tsx": "y",
+        "packages/app/gone.tsx": "z",
+      },
+    },
+    { name: "three", tag: "v0.20.1" },
+  ];
+  assert.deepEqual(flakeBlobs(flakes, { cwd: repo }), {
+    "packages/app/a.tsx": blob("the code\n"),
+    "packages/app/a.test.tsx": blob("its test\n"),
+  });
+  assert.deepEqual(flakeBlobs([{ name: "three", tag: "v0.20.1" }], { cwd: repo }), {});
 });
 
 test("the gate names each upstream flake it runs again, and in app-unit's failure what to do", () => {
