@@ -141,6 +141,8 @@ export const TOOLS_PARTS = new Set([
   "closedPulls",
   "UPSTREAM_FLAKES",
   "flakesOn",
+  "filesKept",
+  "flakeBlobs",
   "staleFlakesNote",
   "skipPattern",
   "gateSteps",
@@ -998,26 +1000,61 @@ function runSteps(steps, { runDir, env }) {
 
 /**
  * Upstream app tests the app-unit step leaves out by name, each a timing flake on the build Macs
- * that a retry does not cover, with the upstream tag it was measured on, its reason and row. An
- * entry is left out only on its own tag, so the next upstream release runs the test again: green,
- * the entry goes; red, it is measured anew on that tag (flakesOn, ALM-7514).
+ * that a retry does not cover, with the upstream tag it was measured on, the files it was measured
+ * on with their git blob ids (`files`, path to id), its reason and row. An entry is left out on its
+ * own tag and on any later one whose checkout keeps every one of its files as measured, so only an
+ * upstream change to the test or the code it tests runs it again: green, the entry goes; red, it
+ * is measured anew on that tag (flakesOn, ALM-7514, ALM-7538).
  */
 export const UPSTREAM_FLAKES = [
   // tooltip.browser.test.tsx wants a focused tooltip's gap within half a pixel of its offset; on
   // sincoder upstream's own v0.20.1 measures 5 for 6, 5 of 5 runs (ALM-7522; v0.20.0, ALM-7498).
-  { name: "keeps a focused tooltip anchored while its trigger is visible", tag: "v0.20.1" },
+  {
+    name: "keeps a focused tooltip anchored while its trigger is visible",
+    tag: "v0.20.1",
+    files: {
+      "packages/app/src/components/ui/tooltip.tsx": "a9319e806546bde793197afca292ae9e7a9de8d6",
+      "packages/app/src/components/ui/tooltip.browser.test.tsx":
+        "f0a2210cab540ad3798a661fa38a5bd26d25a938",
+      // The position and frame the test measures go through these two as well.
+      "packages/app/src/components/ui/anchor.ts": "ae2c40d74564b9e2675fb3a77fd87875acc9eb0d",
+      "packages/app/src/components/ui/floating.tsx": "9c2cc0c55b40901c0103438dad72310c435f8e36",
+    },
+  },
 ];
 
 /**
  * The UPSTREAM_FLAKES entries a run on upstream's `tag` leaves out (`skip`, their names) and the
- * ones it runs again (`stale`), measured on another tag; a run with no tag leaves none out
- * (ALM-7514).
+ * ones it runs again (`stale`): an entry is left out on the tag it was measured on, or while
+ * `blobs`, the checkout's blob id of each file the entries name (flakeBlobs), equal every one of
+ * its `files`; a run with no tag and no blobs leaves none out (ALM-7514, ALM-7538).
  */
-export function flakesOn(tag, flakes = UPSTREAM_FLAKES) {
+export function flakesOn(tag, flakes = UPSTREAM_FLAKES, blobs = {}) {
+  const left = (flake) => flake.tag === tag || filesKept(flake, blobs);
   return {
-    skip: flakes.filter((flake) => flake.tag === tag).map((flake) => flake.name),
-    stale: flakes.filter((flake) => flake.tag !== tag),
+    skip: flakes.filter(left).map((flake) => flake.name),
+    stale: flakes.filter((flake) => !left(flake)),
   };
+}
+
+/** Whether an entry names files and the checkout keeps each as it was measured (ALM-7538). */
+function filesKept(flake, blobs) {
+  const files = Object.entries(flake.files ?? {});
+  return files.length > 0 && files.every(([file, blob]) => blobs[file] === blob);
+}
+
+/**
+ * The blob id of each file the UPSTREAM_FLAKES entries name, as it stands in the checkout at
+ * `cwd` (git hash-object), for flakesOn; a file the checkout lacks has none, so its entry runs
+ * again (ALM-7538).
+ */
+export function flakeBlobs(flakes = UPSTREAM_FLAKES, { runDir, cwd = BUILD } = {}) {
+  const files = [...new Set(flakes.flatMap((flake) => Object.keys(flake.files ?? {})))].filter(
+    (file) => existsSync(path.join(cwd, file)),
+  );
+  if (files.length === 0) return {};
+  const ids = git(["hash-object", "--", ...files], { runDir, cwd }).split("\n");
+  return Object.fromEntries(files.map((file, index) => [file, ids[index]]));
 }
 
 /**
@@ -1039,11 +1076,12 @@ export function skipPattern(names) {
  * test once more (vitest's `--retry=1`), so one upstream timing flake does not fail a run while a
  * test that fails twice still does (ALM-4585); the verbose reporter marks each test that needed
  * its retry, for retriedPasses. A flake that fails both tries on the build Macs is left out by
- * name instead (UPSTREAM_FLAKES, skipPattern, ALM-6950), on upstream's `tag` it was measured on
- * only (flakesOn, ALM-7514); with none for the tag, no name is left out.
+ * name instead (UPSTREAM_FLAKES, skipPattern, ALM-6950), on upstream's `tag` it was measured on or
+ * while the checkout's `blobs` keep its files as measured (flakesOn, ALM-7514, ALM-7538); with none
+ * left out, no name is passed.
  */
-export function gateSteps(specs, tag, flakes = UPSTREAM_FLAKES) {
-  const { skip: names } = flakesOn(tag, flakes);
+export function gateSteps(specs, tag, flakes = UPSTREAM_FLAKES, blobs = {}) {
+  const { skip: names } = flakesOn(tag, flakes, blobs);
   const skip = names.length > 0 ? [`--testNamePattern=${skipPattern(names)}`] : [];
   const steps = [
     // The browser the app's tests and the specs need, which moves with upstream's Playwright.
@@ -1090,29 +1128,30 @@ export function retriedPasses(stepLog) {
 }
 
 /**
- * What a run on upstream's `tag` says of the UPSTREAM_FLAKES entries measured on another tag,
- * which its app-unit step runs again: a line for the log, and the same with what to do for a
- * failed app-unit's message, so its reader measures the test anew on `tag` or drops the entry;
- * both empty when no entry is stale (ALM-7514).
+ * What a run on upstream's `tag` says of the UPSTREAM_FLAKES entries its app-unit step runs again
+ * (flakesOn's `stale`, with the checkout's `blobs`): a line for the log, and the same with what to
+ * do for a failed app-unit's message, so its reader measures the test anew on `tag` or drops the
+ * entry; both empty when no entry is stale (ALM-7514, ALM-7538).
  */
-export function staleFlakesNote(tag, flakes = UPSTREAM_FLAKES) {
-  const { stale } = flakesOn(tag, flakes);
+export function staleFlakesNote(tag, flakes = UPSTREAM_FLAKES, blobs = {}) {
+  const { stale } = flakesOn(tag, flakes, blobs);
   if (stale.length === 0) return { log: "", failure: "" };
   const named = stale.map((flake) => `"${flake.name}" (measured on ${flake.tag})`).join(", ");
   const on = tag ?? "the run's tag, which its job did not name";
   const ran = `UPSTREAM_FLAKES entries app-unit ran again on ${on}: ${named}`;
   return {
     log: ran,
-    failure: `${ran}; one that failed here is measured anew on ${on} and its entry given that tag, or fixed, and one that passed leaves the list (fork/README.md, The job)`,
+    failure: `${ran}; one that failed here is measured anew on ${on} and its entry given that tag and its files' blob ids there, or fixed, and one that passed leaves the list (fork/README.md, The job)`,
   };
 }
 
 /** The build host's checks (gateSteps) on the candidate of upstream's `tag`. */
 function gate({ runDir, env, specs, tag }) {
   if (specs.length === 0) log("  e2e skipped: the branch does not change the app");
-  const stale = staleFlakesNote(tag);
+  const blobs = flakeBlobs(UPSTREAM_FLAKES, { runDir });
+  const stale = staleFlakesNote(tag, UPSTREAM_FLAKES, blobs);
   if (stale.log) log(`  ${stale.log}`);
-  for (const step of gateSteps(specs, tag)) {
+  for (const step of gateSteps(specs, tag, UPSTREAM_FLAKES, blobs)) {
     try {
       runSteps([step], { runDir, env });
     } catch (error) {
