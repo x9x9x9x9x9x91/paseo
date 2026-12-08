@@ -2459,7 +2459,14 @@ function packAndPublish({ ctx, options, runDir, owner, handover, features, keep 
     );
     runHostPhase({ host: ctx.host, phase: "package", runDir, timeoutMs: 2 * 60 * 60_000 });
   } catch (error) {
-    if (error instanceof HostAway && keep) keep();
+    if (error instanceof HostAway && keep) {
+      // A keep that fails leaves the busy host what ends the run, never a counted failure.
+      try {
+        keep();
+      } catch (failed) {
+        log(`  could not keep the signed ${version}: ${failed.message}`);
+      }
+    }
     throw error;
   }
   const files = checkRelease({ version, owner, runDir });
@@ -2509,6 +2516,7 @@ export function readKept() {
 export function dropKept() {
   rmSync(KEPT_RECORD, { force: true });
   rmSync(KEPT_SIGNED, { force: true });
+  rmSync(`${KEPT_SIGNED}.next`, { force: true });
   spawnSync("git", ["update-ref", "-d", KEPT_SIGNED_REF], { cwd: BUILD, stdio: "ignore" });
 }
 
@@ -2545,8 +2553,9 @@ export function keepSigned({ ctx, runDir, job, handover, features }) {
 /**
  * The run of a candidate an earlier run signed and kept (keepSigned): only the package half,
  * on the build host whose clone built the app, then the check and the publishing. Null, the
- * kept app dropped, when its version is no longer the next or the host's clone has moved on
- * (StaleTree), so the run builds the candidate afresh; a host still away or busy keeps it for
+ * kept app dropped, when its version is no longer the next, its commit is gone, its host is no
+ * longer one of BUILD_HOSTS or the host's clone has moved on (StaleTree), so the run builds the
+ * candidate afresh; a host still away or busy keeps it for
  * the next hour. Any other end drops it, as a fresh build's run drops its signed app.
  */
 function resumeKept({ ctx, options, runDir, kept }) {
@@ -2557,9 +2566,11 @@ function resumeKept({ ctx, options, runDir, kept }) {
   const tags = forkReleases(runDir).map((entry) => entry.tag);
   const version = forkVersion(ctx.latestTag, nextForkNumber(ctx.latestTag, tags));
   const there = run("git", ["cat-file", "-e", `${kept.head}^{commit}`], { quiet: true });
-  if (version !== kept.version || there.status !== 0) {
-    const why =
-      there.status !== 0 ? `its commit ${kept.head} is gone` : `the next release is ${version}`;
+  const listed = BUILD_HOSTS.includes(kept.host);
+  if (version !== kept.version || there.status !== 0 || !listed) {
+    let why = `the next release is ${version}`;
+    if (there.status !== 0) why = `its commit ${kept.head} is gone`;
+    else if (!listed) why = `${kept.host} is no longer a build host`;
     log(`  the kept signed ${kept.version} goes, as ${why}; building afresh`);
     dropKept();
     return null;
@@ -3034,9 +3045,13 @@ function runOnce(options, state) {
   noticeClosedPulls({ state, options, runDir });
   ctx.candidate = `${ctx.latestTag}@${ctx.head}`;
   // A kept signed app is for its own candidate only; a new head or upstream release builds anew.
+  // A zip or ref a run left with no record (keepSigned writes it last) goes too.
   const kept = options.dryRun ? null : readKept();
-  if (kept && kept.candidate !== ctx.candidate) {
-    log(`dropping the kept signed ${kept.version}: ${kept.candidate} is no longer the candidate`);
+  if (!options.dryRun && kept?.candidate !== ctx.candidate) {
+    if (kept) {
+      const gone = `${kept.candidate} is no longer the candidate`;
+      log(`dropping the kept signed ${kept.version}: ${gone}`);
+    }
     dropKept();
   }
   const plan = planRun({ ctx, options, state, runDir });
