@@ -1016,6 +1016,9 @@ export const UPSTREAM_FLAKES = [
       "packages/app/src/components/ui/tooltip.tsx": "a9319e806546bde793197afca292ae9e7a9de8d6",
       "packages/app/src/components/ui/tooltip.browser.test.tsx":
         "f0a2210cab540ad3798a661fa38a5bd26d25a938",
+      // The position and frame the test measures go through these two as well.
+      "packages/app/src/components/ui/anchor.ts": "ae2c40d74564b9e2675fb3a77fd87875acc9eb0d",
+      "packages/app/src/components/ui/floating.tsx": "9c2cc0c55b40901c0103438dad72310c435f8e36",
     },
   },
 ];
