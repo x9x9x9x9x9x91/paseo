@@ -2506,7 +2506,7 @@ test("a kept app's package half packs only in the clone that built it", (t) => {
 // rsync fails, so a host reads as away.
 const KEPT_PRELUDE = `
 const { spawnSync } = await import("node:child_process");
-const { existsSync, rmSync } = await import("node:fs");
+const { existsSync, rmSync, writeFileSync } = await import("node:fs");
 const path = await import("node:path");
 const job = await import(process.env.JOB_URL);
 const { root, runDir } = JSON.parse(process.env.RUN);
@@ -2628,7 +2628,7 @@ done({ packed, after: kept() });
   assert.doesNotMatch(kept.log, /could not keep/);
 });
 
-test("a kept zip and ref left with no record go at a run's start; a whole record stays for its candidate", (t) => {
+test("a kept zip, half copy or ref left with no record goes at a run's start; a whole record stays for its candidate", (t) => {
   const script = `
 keep();
 // A run that died after the ref and before the record.
@@ -2636,11 +2636,20 @@ rmSync(path.join(root, "kept-signed.json"));
 const stray = kept();
 const settled = job.settleKept();
 const afterStray = kept();
+// A copy that died or failed mid-way, and a ref a drop left behind, each alone.
+const next = path.join(root, "kept-signed-app.zip.next");
+writeFileSync(next, "half the signed app");
+job.settleKept();
+const nextAfter = existsSync(next);
+spawnSync("git", ["update-ref", "refs/fork/kept-signed", "HEAD"], { cwd: path.join(root, "build") });
+const refAlone = kept().ref;
+job.settleKept();
+const refAfter = kept().ref;
 keep();
 const whole = [job.settleKept(), job.settleKept(ctx.candidate)].map((one) => one && one.candidate);
 const stays = kept();
 const other = job.settleKept("v0.20.2@0123abcde");
-done({ stray, settled, afterStray, whole, stays, other, afterOther: kept() });
+done({ stray, settled, afterStray, nextAfter, refAlone, refAfter, whole, stays, other, afterOther: kept() });
 `;
   const seen = keptRun(t, script);
   assert.equal(seen.stray.record, null);
@@ -2648,7 +2657,10 @@ done({ stray, settled, afterStray, whole, stays, other, afterOther: kept() });
   assert.notEqual(seen.stray.ref, "");
   assert.equal(seen.settled, null);
   assert.deepEqual(seen.afterStray, GONE);
-  assert.match(seen.log, /dropping a kept signed app left with no whole record/);
+  assert.equal(seen.nextAfter, false);
+  assert.notEqual(seen.refAlone, "");
+  assert.equal(seen.refAfter, "");
+  assert.equal(seen.log.match(/dropping a kept signed app left with no whole record/g)?.length, 3);
   // Before the poll (no candidate yet) and for its own candidate, a whole kept app stays.
   assert.deepEqual(seen.whole, ["v0.20.1@445f82e81", "v0.20.1@445f82e81"]);
   assert.equal(seen.stays.zip, true);

@@ -3032,10 +3032,10 @@ function logPlan(plan, { ctx, options }) {
 
 /**
  * The kept signed app (keepSigned) at a run's start, under the job's lock so no keep is under
- * way: a zip or ref with no whole record, left by a run that died mid-keep (the record is written
- * last), goes, so it never outlives the next run (ALM-7536); and once the run knows its
- * candidate, a kept app for another goes too, as a new head or upstream release builds anew
- * (ALM-7529). The kept record when it stays, else null.
+ * way: whatever a keep or drop that died or failed mid-way left with no whole record (a zip, its
+ * half-copied `.next`, a record, the ref) goes, so it never outlives the next run (ALM-7536); and
+ * once the run knows its candidate, a kept app for another goes too, as a new head or upstream
+ * release builds anew (ALM-7529). The kept record when it stays, else null.
  */
 export function settleKept(candidate = null) {
   const kept = readKept();
@@ -3043,8 +3043,13 @@ export function settleKept(candidate = null) {
   if (kept) {
     const gone = `${kept.candidate} is no longer the candidate`;
     log(`dropping the kept signed ${kept.version}: ${gone}`);
-  } else if (existsSync(KEPT_SIGNED) || existsSync(KEPT_RECORD)) {
-    log("dropping a kept signed app left with no whole record");
+  } else {
+    const files = [KEPT_SIGNED, `${KEPT_SIGNED}.next`, KEPT_RECORD].some((file) => existsSync(file));
+    const ref = spawnSync("git", ["rev-parse", "-q", "--verify", KEPT_SIGNED_REF], {
+      cwd: BUILD,
+      stdio: "ignore",
+    });
+    if (files || ref.status === 0) log("dropping a kept signed app left with no whole record");
   }
   dropKept();
   return null;
