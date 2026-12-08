@@ -2560,7 +2560,8 @@ export function keepSigned({ ctx, runDir, job, handover, features }) {
  * kept app dropped, when its version is no longer the next, its commit is gone, its host is no
  * longer one of BUILD_HOSTS (so a retired host strands no candidate, ALM-7536) or the host's
  * clone has moved on (StaleTree), so the run builds the candidate afresh; a host still away or
- * busy keeps it for the next hour. Any other end drops it, as a fresh build's run drops its signed app.
+ * busy keeps it for the next hour. Any other end drops it, as a fresh build's run drops its
+ * signed app.
  */
 export function resumeKept({ ctx, options, runDir, kept }) {
   const ours = (entry) => /-fork\.\d+$/.test(entry.tag);
@@ -3044,7 +3045,9 @@ export function settleKept(candidate = null) {
     const gone = `${kept.candidate} is no longer the candidate`;
     log(`dropping the kept signed ${kept.version}: ${gone}`);
   } else {
-    const files = [KEPT_SIGNED, `${KEPT_SIGNED}.next`, KEPT_RECORD].some((file) => existsSync(file));
+    const files = [KEPT_SIGNED, `${KEPT_SIGNED}.next`, KEPT_RECORD].some((file) =>
+      existsSync(file),
+    );
     const ref = spawnSync("git", ["rev-parse", "-q", "--verify", KEPT_SIGNED_REF], {
       cwd: BUILD,
       stdio: "ignore",
