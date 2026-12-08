@@ -1813,7 +1813,9 @@ function hostPhase(phase, runName) {
       // A kept app's package half (resumeKept) packs in the tree that built it, or not at all.
       const built = job.head ? git(["rev-parse", "HEAD"], { runDir }) : null;
       if (built !== (job.head ?? null)) {
-        throw new StaleTree(`the build clone is at ${built}, not the ${job.head} the kept app was built from`);
+        throw new StaleTree(
+          `the build clone is at ${built}, not the ${job.head} the kept app was built from`,
+        );
       }
       packageApp({ version: job.version, owner: job.owner, runDir, env });
     } else {

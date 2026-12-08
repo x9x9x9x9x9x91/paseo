@@ -2403,7 +2403,13 @@ test("a signed app whose package half met a busy host is kept outside its run, f
     superseded: [],
     resolvedBy: "agent",
   };
-  const job = { version: ctx.version, owner: "fork", nodeMajor: 22, checks: null, formatOnto: null };
+  const job = {
+    version: ctx.version,
+    owner: "fork",
+    nodeMajor: 22,
+    checks: null,
+    formatOnto: null,
+  };
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", KEEP_RUN], {
     encoding: "utf8",
     env: {
@@ -2463,7 +2469,12 @@ test("a kept app's package half packs only in the clone that built it", (t) => {
     );
     const host = spawnSync(
       process.execPath,
-      [fileURLToPath(new URL("./release.mjs", import.meta.url)), "--build-host", "package", runName],
+      [
+        fileURLToPath(new URL("./release.mjs", import.meta.url)),
+        "--build-host",
+        "package",
+        runName,
+      ],
       {
         encoding: "utf8",
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PASEO_FORK_ROOT: hostRoot },
