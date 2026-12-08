@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   closeSync,
+  constants,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -294,6 +295,12 @@ const RUNS = path.join(ROOT, "runs");
 const JOB_LOG = path.join(ROOT, "job.log");
 // The signing Mac's @electron/osx-sign, the version the build used (sign-mac.cjs).
 const SIGNER = path.join(ROOT, "signer");
+// The signed app a run keeps for the package half, outside its run folder, and what it is for
+// (keepSigned).
+const KEPT_SIGNED = path.join(ROOT, "kept-signed-app.zip");
+const KEPT_RECORD = path.join(ROOT, "kept-signed.json");
+// The signing Mac's ref on a kept app's commit, so no gc takes it before its package half.
+const KEPT_SIGNED_REF = "refs/fork/kept-signed";
 const KEEP_RUNS = 20;
 
 const STABLE_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
@@ -683,6 +690,13 @@ class StepFailure extends Error {
 
 /** No build host answered, or the one in use went away or stayed busy: try again next hour. */
 class HostAway extends Error {}
+
+/** The build host's clone is no longer the one that built a kept signed app (resumeKept). */
+class StaleTree extends StepFailure {
+  constructor(message) {
+    super("build-host", message);
+  }
+}
 
 /** Apple's notary refused the profile before the build (notaryRefusal): a hold, never a count. */
 class NotaryRefused extends StepFailure {
@@ -1522,6 +1536,7 @@ function runHostPhase({ host, phase, runDir, timeoutMs }) {
     log(`  ${phase} on ${host} ok (${Math.round((Date.now() - started) / 1000)} s)`);
     return outcome;
   }
+  if (outcome?.stale) throw new StaleTree(`${outcome.message} (on ${host})`);
   if (outcome) {
     const logFile = outcome.log ? path.join(runDir, outcome.log) : null;
     throw new StepFailure(outcome.step, `${outcome.message} (on ${host})`, logFile);
@@ -1795,6 +1810,13 @@ function hostPhase(phase, runName) {
       buildApp({ version: job.version, owner: job.owner, runDir, env });
     } else if (phase === "package") {
       log(`${runName}: packing the signed ${job.version}`);
+      // A kept app's package half (resumeKept) packs in the tree that built it, or not at all.
+      const built = job.head ? git(["rev-parse", "HEAD"], { runDir }) : null;
+      if (built !== (job.head ?? null)) {
+        throw new StaleTree(
+          `the build clone is at ${built}, not the ${job.head} the kept app was built from`,
+        );
+      }
       packageApp({ version: job.version, owner: job.owner, runDir, env });
     } else {
       throw new StepFailure("build-host", `no build host half called ${phase}`);
@@ -1811,6 +1833,7 @@ function hostPhase(phase, runName) {
       message: failure.message,
       log: failure.logFile ? path.relative(runDir, failure.logFile) : null,
     };
+    if (failure instanceof StaleTree) result.stale = true;
     log(`${runName}: ${phase} failed at ${failure.step}: ${failure.message}`);
   }
   writeFileSync(resultFile, `${JSON.stringify(result, null, 2)}\n`);
@@ -2416,11 +2439,38 @@ function release({
   }
   if (RELEASE_PROGRAM.length) signThere({ version, owner, runDir });
   else signHere({ version, owner, runDir });
+  // From here a busy build host keeps the signed app for the next run's package half.
+  const keptJob = { ...job, checks: null, formatOnto: null };
+  const keep = options.dryRun
+    ? null
+    : () => keepSigned({ ctx, runDir, job: keptJob, handover, features });
+  packAndPublish({ ctx, options, runDir, owner, handover, features, keep });
+}
+
+/**
+ * The signed app in the run folder packed on the build host (the package half), checked here and
+ * published. When the host is away or busy for the package half, `keep` keeps the signed app for
+ * the next run (keepSigned) before the run gives up for the hour.
+ */
+function packAndPublish({ ctx, options, runDir, owner, handover, features, keep = null }) {
+  const version = ctx.version;
   const signed = path.join(runDir, SIGNED_ARCHIVE);
-  withHost(ctx.host, runDir, () =>
-    rsync(signed, `${ctx.host}:${hostRun(path.basename(runDir))}/${SIGNED_ARCHIVE}`, { runDir }),
-  );
-  runHostPhase({ host: ctx.host, phase: "package", runDir, timeoutMs: 2 * 60 * 60_000 });
+  try {
+    withHost(ctx.host, runDir, () =>
+      rsync(signed, `${ctx.host}:${hostRun(path.basename(runDir))}/${SIGNED_ARCHIVE}`, { runDir }),
+    );
+    runHostPhase({ host: ctx.host, phase: "package", runDir, timeoutMs: 2 * 60 * 60_000 });
+  } catch (error) {
+    if (error instanceof HostAway && keep) {
+      // A keep that fails leaves the busy host what ends the run, never a counted failure.
+      try {
+        keep();
+      } catch (failed) {
+        log(`  could not keep the signed ${version}: ${failed.message}`);
+      }
+    }
+    throw error;
+  }
   const files = checkRelease({ version, owner, runDir });
   log(`  signed, notarized and verified ${ctx.version}`);
   if (options.dryRun) {
@@ -2452,6 +2502,108 @@ function release({
   });
   ctx.publishedCommit = target;
   log(`  published https://github.com/${FORK_REPO}/releases/tag/${ctx.version}`);
+}
+
+/** The kept signed app's record (keepSigned), or null when there is none whole. */
+export function readKept() {
+  try {
+    const kept = JSON.parse(readFileSync(KEPT_RECORD, "utf8"));
+    return existsSync(KEPT_SIGNED) ? kept : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The kept signed app and its record go. */
+export function dropKept() {
+  rmSync(KEPT_RECORD, { force: true });
+  rmSync(KEPT_SIGNED, { force: true });
+  rmSync(`${KEPT_SIGNED}.next`, { force: true });
+  spawnSync("git", ["update-ref", "-d", KEPT_SIGNED_REF], { cwd: BUILD, stdio: "ignore" });
+}
+
+/**
+ * A candidate signed, notarized and verified whose package half met the build host away or
+ * busy keeps its signed app outside the run folder, which tryWork drops: the zip, a ref on its
+ * commit, and a record of what it is (the candidate, its version, the build host whose clone
+ * built it, the host's job), so the next run packs it (resumeKept) and builds again only for a
+ * changed candidate (ALM-7529). The record goes last, so a run that dies mid-way keeps none.
+ */
+export function keepSigned({ ctx, runDir, job, handover, features }) {
+  rmSync(KEPT_RECORD, { force: true });
+  const next = `${KEPT_SIGNED}.next`;
+  copyFileSync(path.join(runDir, SIGNED_ARCHIVE), next, constants.COPYFILE_FICLONE);
+  renameSync(next, KEPT_SIGNED);
+  const head = git(["rev-parse", "HEAD"], { runDir });
+  git(["update-ref", KEPT_SIGNED_REF, head], { runDir });
+  const kept = {
+    candidate: ctx.candidate,
+    version: ctx.version,
+    head,
+    host: ctx.host,
+    job: { ...job, head },
+    handover,
+    features,
+    superseded: ctx.superseded ?? [],
+    resolvedBy: ctx.resolvedBy ?? null,
+    at: now(),
+  };
+  writeAtomically(KEPT_RECORD, `${JSON.stringify(kept, null, 2)}\n`);
+  log(`  kept the signed ${ctx.version} for the next run's package half`);
+}
+
+/**
+ * The run of a candidate an earlier run signed and kept (keepSigned): only the package half,
+ * on the build host whose clone built the app, then the check and the publishing. Null, the
+ * kept app dropped, when its version is no longer the next, its commit is gone, its host is no
+ * longer one of BUILD_HOSTS or the host's clone has moved on (StaleTree), so the run builds the
+ * candidate afresh; a host still away or busy keeps it for
+ * the next hour. Any other end drops it, as a fresh build's run drops its signed app.
+ */
+function resumeKept({ ctx, options, runDir, kept }) {
+  const ours = (entry) => /-fork\.\d+$/.test(entry.tag);
+  for (const draft of forkReleases(runDir).filter((entry) => entry.draft && ours(entry))) {
+    gh(["api", "-X", "DELETE", `repos/${FORK_REPO}/releases/${draft.id}`], { runDir });
+  }
+  const tags = forkReleases(runDir).map((entry) => entry.tag);
+  const version = forkVersion(ctx.latestTag, nextForkNumber(ctx.latestTag, tags));
+  const there = run("git", ["cat-file", "-e", `${kept.head}^{commit}`], { quiet: true });
+  const listed = BUILD_HOSTS.includes(kept.host);
+  if (version !== kept.version || there.status !== 0 || !listed) {
+    let why = `the next release is ${version}`;
+    if (there.status !== 0) why = `its commit ${kept.head} is gone`;
+    else if (!listed) why = `${kept.host} is no longer a build host`;
+    log(`  the kept signed ${kept.version} goes, as ${why}; building afresh`);
+    dropKept();
+    return null;
+  }
+  if (hostAnswers(kept.host, runDir).status !== 0) {
+    throw new HostAway(`${kept.host}, whose clone built the kept ${version}, does not answer`);
+  }
+  Object.assign(ctx, {
+    version,
+    host: kept.host,
+    superseded: kept.superseded,
+    resolvedBy: kept.resolvedBy,
+  });
+  log(`  packing the kept signed ${version} on ${ctx.host}, signed by an earlier run`);
+  try {
+    git(["checkout", "-q", "-f", "--detach", kept.head], { runDir });
+    copyFileSync(KEPT_SIGNED, path.join(runDir, SIGNED_ARCHIVE), constants.COPYFILE_FICLONE);
+    prepareHost({ host: ctx.host, tag: ctx.latestTag, runDir, job: kept.job });
+    const { handover, features } = kept;
+    packAndPublish({ ctx, options, runDir, owner: kept.job.owner, handover, features });
+  } catch (error) {
+    if (error instanceof HostAway) throw error;
+    dropKept();
+    if (error instanceof StaleTree) {
+      log(`  ${error.message}; building afresh`);
+      return null;
+    }
+    throw error;
+  }
+  dropKept();
+  return kept.handover ? "retired" : "published";
 }
 
 /**
@@ -2487,6 +2639,12 @@ function work({ ctx, options, plan, runDir }) {
   // A run that died mid-rebase leaves it in progress; the next one starts clean.
   if (rebaseInProgress()) run("git", ["rebase", "--abort"], { runDir, quiet: true });
   if (options.retire) return retire({ ctx, options, runDir, reason: "--retire" });
+  // A candidate an earlier run signed and kept runs only its package half (resumeKept).
+  const kept = options.dryRun ? null : readKept();
+  if (kept?.candidate === ctx.candidate) {
+    const resumed = resumeKept({ ctx, options, runDir, kept });
+    if (resumed) return resumed;
+  }
   const range = `${ctx.baseTag}..${ctx.head}`;
   // The commits upstream's release replaces leave with the rebase; a branch already on that
   // release (rebased by hand) is replayed in place without them.
@@ -2827,7 +2985,8 @@ function noticeClosedPulls({ state, options, runDir }) {
 
 /**
  * work(), a failure read as a StepFailure. Null when the build host was away or busy, which is
- * not the candidate's failure: nothing is counted, and the morning brief speaks if it lasts.
+ * not the candidate's failure: nothing is counted, and the morning brief speaks if it lasts. The
+ * run's heavy files go, a signed app kept for its package half aside (keepSigned).
  */
 function tryWork({ ctx, options, plan, runDir }) {
   try {
@@ -2887,6 +3046,16 @@ function runOnce(options, state) {
   }
   noticeClosedPulls({ state, options, runDir });
   ctx.candidate = `${ctx.latestTag}@${ctx.head}`;
+  // A kept signed app is for its own candidate only; a new head or upstream release builds anew.
+  // A zip or ref a run left with no record (keepSigned writes it last) goes too.
+  const kept = options.dryRun ? null : readKept();
+  if (!options.dryRun && kept?.candidate !== ctx.candidate) {
+    if (kept) {
+      const gone = `${kept.candidate} is no longer the candidate`;
+      log(`dropping the kept signed ${kept.version}: ${gone}`);
+    }
+    dropKept();
+  }
   const plan = planRun({ ctx, options, state, runDir });
   const skip = !options.dryRun && shouldSkipCandidate(state.failure, ctx.candidate);
   if (plan === "current" || skip) {
