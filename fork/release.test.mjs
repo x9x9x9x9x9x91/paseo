@@ -2499,3 +2499,162 @@ test("a kept app's package half packs only in the clone that built it", (t) => {
     assert.equal(packed.packing, true);
   }
 });
+
+// One script of the job's kept-app calls in a child process (ALM-7536), whose job folder
+// (PASEO_FORK_ROOT) is the test's own with the fixture's clone as its build clone, and whose PATH
+// puts stand-ins first: gh lists no releases, ssh never answers (each call noted) and every
+// rsync fails, so a host reads as away.
+const KEPT_PRELUDE = `
+const { spawnSync } = await import("node:child_process");
+const { existsSync, rmSync } = await import("node:fs");
+const path = await import("node:path");
+const job = await import(process.env.JOB_URL);
+const { root, runDir } = JSON.parse(process.env.RUN);
+const ctx = {
+  candidate: "v0.20.1@445f82e81",
+  latestTag: "v0.20.1",
+  version: "0.20.1-fork.1",
+  host: "almatest@sincoder",
+  superseded: [],
+  resolvedBy: null,
+};
+const keptJob = { version: ctx.version, owner: "fork", nodeMajor: 22, checks: null, formatOnto: null };
+const keep = () => job.keepSigned({ ctx, runDir, job: keptJob, handover: false, features: [] });
+const ended = (body) => {
+  try {
+    return { value: body() };
+  } catch (error) {
+    return { threw: error.constructor.name, message: error.message };
+  }
+};
+const kept = () => ({
+  record: job.readKept(),
+  zip: existsSync(path.join(root, "kept-signed-app.zip")),
+  ref: spawnSync("git", ["rev-parse", "-q", "--verify", "refs/fork/kept-signed"], {
+    cwd: path.join(root, "build"),
+    encoding: "utf8",
+  }).stdout.trim(),
+});
+const done = (result) => process.stdout.write("\\n" + JSON.stringify(result) + "\\n");
+`;
+
+function keptRun(t, script, { hosts = "almatest@sincoder" } = {}) {
+  const { repo, git } = upstreamRepo(t);
+  git("checkout", "-q", "--detach");
+  const root = mkdtempSync(path.join(os.tmpdir(), "fork-kept-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  symlinkSync(repo, path.join(root, "build"));
+  const runDir = path.join(root, "runs", "2026-12-08T05-00-00");
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(path.join(runDir, "signed-app.zip"), "the signed app\n");
+  const bin = path.join(root, "bin");
+  mkdirSync(bin);
+  const sshCalls = path.join(root, "ssh-calls");
+  writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(path.join(bin, "ssh"), `#!/bin/sh\necho "$*" >> '${sshCalls}'\nexit 255\n`, {
+    mode: 0o755,
+  });
+  writeFileSync(path.join(bin, "rsync"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", KEPT_PRELUDE + script], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      PASEO_FORK_ROOT: root,
+      PASEO_FORK_BUILD_HOSTS: hosts,
+      JOB_URL: new URL("./release.mjs", import.meta.url).href,
+      RUN: JSON.stringify({ root, runDir }),
+    },
+  });
+  assert.equal(child.status, 0, `${child.stdout}${child.stderr}`);
+  const read = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "");
+  return {
+    ...JSON.parse(child.stdout.trim().split("\n").at(-1)),
+    log: read(path.join(root, "job.log")),
+    sshCalls: read(sshCalls),
+  };
+}
+
+const GONE = { record: null, zip: false, ref: "" };
+
+test("a kept app whose host left the build hosts goes unasked, so its candidate builds afresh", (t) => {
+  const script = `
+keep();
+const resumed = ended(() =>
+  job.resumeKept({ ctx: { ...ctx }, options: {}, runDir, kept: job.readKept() }),
+);
+done({ resumed, after: kept() });
+`;
+  // The host that kept it is no longer listed: the kept app goes, and that host is never asked.
+  const retired = keptRun(t, script, { hosts: "almatest@mini9" });
+  assert.deepEqual(retired.resumed, { value: null });
+  assert.deepEqual(retired.after, GONE);
+  assert.equal(retired.sshCalls, "");
+  assert.match(retired.log, /almatest@sincoder is no longer a build host; building afresh/);
+  // Still listed but away, it stays for the next hour.
+  const away = keptRun(t, script);
+  assert.equal(away.resumed.threw, "HostAway", JSON.stringify(away.resumed));
+  assert.equal(away.after.record.host, "almatest@sincoder");
+  assert.equal(away.after.zip, true);
+  assert.notEqual(away.sshCalls, "");
+});
+
+test("a keep that fails at a busy package half is logged, and the busy host still ends the run", (t) => {
+  const pack = (lose) => `
+${lose ? 'rmSync(path.join(runDir, "signed-app.zip"));' : ""}
+const packed = ended(() =>
+  job.packAndPublish({
+    ctx: { ...ctx },
+    options: {},
+    runDir,
+    owner: "fork",
+    handover: false,
+    features: [],
+    keep,
+  }),
+);
+done({ packed, after: kept() });
+`;
+  // The keep cannot copy the signed app: the host's HostAway still ends it, which counts nothing.
+  const failed = keptRun(t, pack(true));
+  assert.equal(failed.packed.threw, "HostAway", JSON.stringify(failed.packed));
+  assert.match(failed.packed.message, /almatest@sincoder went away during build-host/);
+  assert.deepEqual(failed.after, GONE);
+  assert.match(failed.log, /could not keep the signed 0\.20\.1-fork\.1: ENOENT/);
+  // A keep that works ends the same way, its app kept.
+  const kept = keptRun(t, pack(false));
+  assert.equal(kept.packed.threw, "HostAway", JSON.stringify(kept.packed));
+  assert.equal(kept.after.record.version, "0.20.1-fork.1");
+  assert.doesNotMatch(kept.log, /could not keep/);
+});
+
+test("a kept zip and ref left with no record go at a run's start; a whole record stays for its candidate", (t) => {
+  const script = `
+keep();
+// A run that died after the ref and before the record.
+rmSync(path.join(root, "kept-signed.json"));
+const stray = kept();
+const settled = job.settleKept();
+const afterStray = kept();
+keep();
+const whole = [job.settleKept(), job.settleKept(ctx.candidate)].map((one) => one && one.candidate);
+const stays = kept();
+const other = job.settleKept("v0.20.2@0123abcde");
+done({ stray, settled, afterStray, whole, stays, other, afterOther: kept() });
+`;
+  const seen = keptRun(t, script);
+  assert.equal(seen.stray.record, null);
+  assert.equal(seen.stray.zip, true);
+  assert.notEqual(seen.stray.ref, "");
+  assert.equal(seen.settled, null);
+  assert.deepEqual(seen.afterStray, GONE);
+  assert.match(seen.log, /dropping a kept signed app left with no whole record/);
+  // Before the poll (no candidate yet) and for its own candidate, a whole kept app stays.
+  assert.deepEqual(seen.whole, ["v0.20.1@445f82e81", "v0.20.1@445f82e81"]);
+  assert.equal(seen.stays.zip, true);
+  assert.notEqual(seen.stays.ref, "");
+  // Another candidate's run drops it.
+  assert.equal(seen.other, null);
+  assert.deepEqual(seen.afterOther, GONE);
+  assert.match(seen.log, /dropping the kept signed 0\.20\.1-fork\.1: v0\.20\.1@445f82e81 is no/);
+});

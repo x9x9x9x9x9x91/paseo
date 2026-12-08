@@ -195,6 +195,7 @@ export const TOOLS_PARTS = new Set([
   "flushPendingNotices",
   "noticeClosedPulls",
   "tryWork",
+  "settleKept",
   "logPlan",
   "runOnce",
   "main",
@@ -2450,9 +2451,10 @@ function release({
 /**
  * The signed app in the run folder packed on the build host (the package half), checked here and
  * published. When the host is away or busy for the package half, `keep` keeps the signed app for
- * the next run (keepSigned) before the run gives up for the hour.
+ * the next run (keepSigned) before the run gives up for the hour; a keep that fails is logged and
+ * the host's HostAway still ends the run, so a busy host counts nothing (ALM-7536).
  */
-function packAndPublish({ ctx, options, runDir, owner, handover, features, keep = null }) {
+export function packAndPublish({ ctx, options, runDir, owner, handover, features, keep = null }) {
   const version = ctx.version;
   const signed = path.join(runDir, SIGNED_ARCHIVE);
   try {
@@ -2556,11 +2558,11 @@ export function keepSigned({ ctx, runDir, job, handover, features }) {
  * The run of a candidate an earlier run signed and kept (keepSigned): only the package half,
  * on the build host whose clone built the app, then the check and the publishing. Null, the
  * kept app dropped, when its version is no longer the next, its commit is gone, its host is no
- * longer one of BUILD_HOSTS or the host's clone has moved on (StaleTree), so the run builds the
- * candidate afresh; a host still away or busy keeps it for
- * the next hour. Any other end drops it, as a fresh build's run drops its signed app.
+ * longer one of BUILD_HOSTS (so a retired host strands no candidate, ALM-7536) or the host's
+ * clone has moved on (StaleTree), so the run builds the candidate afresh; a host still away or
+ * busy keeps it for the next hour. Any other end drops it, as a fresh build's run drops its signed app.
  */
-function resumeKept({ ctx, options, runDir, kept }) {
+export function resumeKept({ ctx, options, runDir, kept }) {
   const ours = (entry) => /-fork\.\d+$/.test(entry.tag);
   for (const draft of forkReleases(runDir).filter((entry) => entry.draft && ours(entry))) {
     gh(["api", "-X", "DELETE", `repos/${FORK_REPO}/releases/${draft.id}`], { runDir });
@@ -3028,6 +3030,26 @@ function logPlan(plan, { ctx, options }) {
   else log(`branch ${head} on ${ctx.baseTag} has no release yet`);
 }
 
+/**
+ * The kept signed app (keepSigned) at a run's start, under the job's lock so no keep is under
+ * way: a zip or ref with no whole record, left by a run that died mid-keep (the record is written
+ * last), goes, so it never outlives the next run (ALM-7536); and once the run knows its
+ * candidate, a kept app for another goes too, as a new head or upstream release builds anew
+ * (ALM-7529). The kept record when it stays, else null.
+ */
+export function settleKept(candidate = null) {
+  const kept = readKept();
+  if (kept && (candidate === null || kept.candidate === candidate)) return kept;
+  if (kept) {
+    const gone = `${kept.candidate} is no longer the candidate`;
+    log(`dropping the kept signed ${kept.version}: ${gone}`);
+  } else if (existsSync(KEPT_SIGNED) || existsSync(KEPT_RECORD)) {
+    log("dropping a kept signed app left with no whole record");
+  }
+  dropKept();
+  return null;
+}
+
 /** One run past the lock: poll, decide, and do the work if there is any. */
 function runOnce(options, state) {
   if (!existsSync(path.join(BUILD, ".git"))) {
@@ -3036,6 +3058,8 @@ function runOnce(options, state) {
   }
   const runDir = path.join(RUNS, now().replaceAll(":", "-"));
   mkdirSync(runDir, { recursive: true });
+  // A zip or ref an earlier run left with no record goes before anything can fail (settleKept).
+  if (!options.dryRun) settleKept();
   let ctx;
   try {
     ctx = poll(options, runDir);
@@ -3046,16 +3070,7 @@ function runOnce(options, state) {
   }
   noticeClosedPulls({ state, options, runDir });
   ctx.candidate = `${ctx.latestTag}@${ctx.head}`;
-  // A kept signed app is for its own candidate only; a new head or upstream release builds anew.
-  // A zip or ref a run left with no record (keepSigned writes it last) goes too.
-  const kept = options.dryRun ? null : readKept();
-  if (!options.dryRun && kept?.candidate !== ctx.candidate) {
-    if (kept) {
-      const gone = `${kept.candidate} is no longer the candidate`;
-      log(`dropping the kept signed ${kept.version}: ${gone}`);
-    }
-    dropKept();
-  }
+  if (!options.dryRun) settleKept(ctx.candidate);
   const plan = planRun({ ctx, options, state, runDir });
   const skip = !options.dryRun && shouldSkipCandidate(state.failure, ctx.candidate);
   if (plan === "current" || skip) {
