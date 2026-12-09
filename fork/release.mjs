@@ -1775,7 +1775,10 @@ export function checkOnSeat({ runDir, checks, formatOnto, major, features, seat 
     formatOnto,
     port,
   };
-  const key = { tree: job.tree, nodeMajor: major, checks, formatOnto };
+  // The script the seat runs is this file, which a hand run may have edited past the tree.
+  const script = readFileSync(fileURLToPath(import.meta.url));
+  const scriptSum = createHash("sha256").update(script).digest("hex");
+  const key = { tree: job.tree, script: scriptSum, nodeMajor: major, checks, formatOnto };
   const passed = readChecked();
   if (passed && JSON.stringify(passed.key) === JSON.stringify(key)) {
     log(`  checks passed on ${passed.host} at ${passed.at} for this candidate; not run again`);
@@ -1793,7 +1796,7 @@ export function checkOnSeat({ runDir, checks, formatOnto, major, features, seat 
   try {
     ran = spawnSync(seat, args, {
       cwd: BUILD,
-      input: readFileSync(fileURLToPath(import.meta.url)),
+      input: script,
       stdio: ["pipe", out, notes],
       timeout: (SEAT_CAP_MIN + 30) * 60_000,
     });
@@ -1819,7 +1822,7 @@ export function checkOnSeat({ runDir, checks, formatOnto, major, features, seat 
 
 /**
  * The candidate whose checks last passed (checkOnSeat's record), or null: its key is the tree the
- * seat checked, upstream's Node major, the checks (specs and tag) and the tag a port was formatted
+ * seat checked, the sha256 of the job script it ran, upstream's Node major, the checks (specs and tag) and the tag a port was formatted
  * onto, so any change to the candidate, the job's own files or upstream's tag checks it anew. A
  * run whose build host was busy after the checks thus needs only the host the next hour (ALM-7728).
  */

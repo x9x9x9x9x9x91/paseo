@@ -13,7 +13,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   appChanges,
   branchSpecs,
@@ -1552,7 +1552,7 @@ function seatFixture(t, repo) {
   const gateSaw = path.join(scratch, "gate-saw");
   const signing = (...args) =>
     spawnSync("git", args, { cwd: path.join(signRoot, "build"), encoding: "utf8" }).stdout.trim();
-  const check = (run, mode = "") => {
+  const check = (run, mode = "", jobUrl = new URL("./release.mjs", import.meta.url).href) => {
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", SEAT_RUN], {
       encoding: "utf8",
       env: {
@@ -1560,7 +1560,7 @@ function seatFixture(t, repo) {
         PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
         PASEO_FORK_ROOT: signRoot,
         PASEO_FORK_SEAT: mode === "missing" ? `${seat}.gone` : seat,
-        JOB_URL: new URL("./release.mjs", import.meta.url).href,
+        JOB_URL: jobUrl,
         RUN: JSON.stringify({
           runDir,
           major: Number(process.versions.node.split(".")[0]),
@@ -1800,6 +1800,18 @@ test("a candidate whose checks passed is not checked again; its port folds from 
     readFileSync(path.join(runDir, "..", "..", "job.log"), "utf8"),
     /for this candidate; not run again/,
   );
+  // A job script edited past the tree (a hand run from a worktree) checks anew.
+  const edited = mkdtempSync(path.join(os.tmpdir(), "fork-job-"));
+  t.after(() => rmSync(edited, { recursive: true, force: true }));
+  const job = readFileSync(new URL("./release.mjs", import.meta.url), "utf8");
+  writeFileSync(path.join(edited, "release.mjs"), `${job}\n// an edit not on the tree\n`);
+  writeFileSync(
+    path.join(edited, "sign-mac.cjs"),
+    readFileSync(new URL("./sign-mac.cjs", import.meta.url), "utf8"),
+  );
+  signing("checkout", "-q", "-f", "--detach", candidate);
+  const editedJob = check(run, "busy", pathToFileURL(path.join(edited, "release.mjs")).href);
+  assert.equal(editedJob.error, "HostAway");
   // Another tree, or other checks on the same tree, are checked anew: the full seat says so.
   signing("checkout", "-q", "-f", "--detach", candidate);
   const otherSpecs = check(
