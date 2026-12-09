@@ -1782,7 +1782,9 @@ export function checkOnSeat({ runDir, checks, formatOnto, major, features, seat 
   const passed = readChecked();
   if (passed && JSON.stringify(passed.key) === JSON.stringify(key)) {
     const logs = passed.run ? `, logs in runs/${passed.run}` : "";
-    log(`  checks passed on ${passed.host} at ${passed.at}${logs} for this candidate; not run again`);
+    log(
+      `  checks passed on ${passed.host} at ${passed.at}${logs} for this candidate; not run again`,
+    );
     return foldPort({ runDir, formatOnto, patch: passed.patch, features });
   }
   log("  checking on a px box");
@@ -1816,8 +1818,8 @@ export function checkOnSeat({ runDir, checks, formatOnto, major, features, seat 
     throw new StepFailure(outcome.step, `${outcome.message} (on ${payload.host})`, failed);
   }
   log(`  checks on ${payload.host} ok (${Math.round((Date.now() - started) / 1000)} s)`);
-  const run = path.basename(runDir);
-  const record = { key, host: payload.host, at: now(), run, patch: outcome.patch ?? "" };
+  const runName = path.basename(runDir);
+  const record = { key, host: payload.host, at: now(), run: runName, patch: outcome.patch ?? "" };
   writeAtomically(CHECKED_RECORD, `${JSON.stringify(record, null, 2)}\n`);
   return foldPort({ runDir, formatOnto, patch: outcome.patch, features });
 }
