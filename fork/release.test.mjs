@@ -1777,6 +1777,38 @@ test("no px box or a dropped link is busy; a box that broke before, during or on
   );
 });
 
+test("a candidate whose checks passed is not checked again; its port folds from the kept patch", (t) => {
+  const { repo, git, write, commit, out } = formatRepo(t);
+  seatScripts(write);
+  commit("upstream's scripts");
+  git("tag", "-f", "v0.11.4");
+  write(FIRST, "the fork's a,  as the agent left it\n");
+  commit("feat(app): the fork's a");
+  const candidate = out("rev-parse", "HEAD");
+  const { runDir, signing, check, build } = seatFixture(t, repo);
+  const run = { checks: { specs: [], tag: "v0.11.4" }, formatOnto: "v0.11.4" };
+  const first = check(run);
+  assert.deepEqual(first.features, ["feat(app): the fork's a"]);
+  const folded = signing("rev-parse", "HEAD^{tree}");
+  // The next hour's run starts from the same candidate, and every px box is full.
+  signing("checkout", "-q", "-f", "--detach", candidate);
+  const again = check(run, "busy");
+  assert.deepEqual(again.features, ["feat(app): the fork's a"]);
+  assert.equal(signing("rev-parse", "HEAD^{tree}"), folded);
+  assert.equal(signing("show", `HEAD:${FIRST}`), "the fork's a, formatted");
+  assert.match(readFileSync(path.join(runDir, "..", "..", "job.log"), "utf8"), /for this candidate; not run again/);
+  // Another tree, or other checks on the same tree, are checked anew: the full seat says so.
+  signing("checkout", "-q", "-f", "--detach", candidate);
+  const otherSpecs = check({ ...run, checks: { specs: ["e2e/browser/x.spec.ts"], tag: "v0.11.4" } }, "busy");
+  assert.equal(otherSpecs.error, "HostAway");
+  writeFileSync(path.join(build, FIRST), "the fork's a, changed\n");
+  spawnSync("git", ["-C", build, "commit", "-qam", "feat(app): a again", "--no-verify"], {
+    env: { ...process.env, GIT_AUTHOR_NAME: "f", GIT_AUTHOR_EMAIL: "f@x", GIT_COMMITTER_NAME: "f", GIT_COMMITTER_EMAIL: "f@x" },
+  });
+  const otherTree = check(run, "busy");
+  assert.equal(otherTree.error, "HostAway");
+});
+
 test("the checks run on the seat's own Node when it is upstream's major, else on one fetched once", (t) => {
   const home = mkdtempSync(path.join(os.tmpdir(), "fork-seat-home-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));

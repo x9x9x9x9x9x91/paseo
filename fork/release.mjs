@@ -170,6 +170,9 @@ export const TOOLS_PARTS = new Set([
   "SEAT_HOLD_LOST",
   "seatShip",
   "seatMiss",
+  "CHECKED_RECORD",
+  "readChecked",
+  "foldPort",
   "oldPlaywright",
   "INSTALLED_ON",
   "SEAT_LOCK_STAMP",
@@ -344,6 +347,9 @@ const SIGNER = path.join(ROOT, "signer");
 // (keepSigned).
 const KEPT_SIGNED = path.join(ROOT, "kept-signed-app.zip");
 const KEPT_RECORD = path.join(ROOT, "kept-signed.json");
+// The last candidate whose checks passed on a px box, and the formatter's patch for its port
+// (checkOnSeat): a run of the same candidate that met the build host busy is not checked again.
+const CHECKED_RECORD = path.join(ROOT, "checked.json");
 // The signing Mac's ref on a kept app's commit, so no gc takes it before its package half.
 const KEPT_SIGNED_REF = "refs/fork/kept-signed";
 const KEEP_RUNS = 20;
@@ -1769,6 +1775,12 @@ export function checkOnSeat({ runDir, checks, formatOnto, major, features, seat 
     formatOnto,
     port,
   };
+  const key = { tree: job.tree, nodeMajor: major, checks, formatOnto };
+  const passed = readChecked();
+  if (passed && JSON.stringify(passed.key) === JSON.stringify(key)) {
+    log(`  checks passed on ${passed.host} at ${passed.at} for this candidate; not run again`);
+    return foldPort({ runDir, formatOnto, patch: passed.patch, features });
+  }
   log("  checking on a px box");
   const started = Date.now();
   // The run's output and lane-test-seat's own notes each to a file, so no note splits the result.
@@ -1800,15 +1812,31 @@ export function checkOnSeat({ runDir, checks, formatOnto, major, features, seat 
     throw new StepFailure(outcome.step, `${outcome.message} (on ${payload.host})`, failed);
   }
   log(`  checks on ${payload.host} ok (${Math.round((Date.now() - started) / 1000)} s)`);
+  const record = { key, host: payload.host, at: now(), patch: outcome.patch ?? "" };
+  writeAtomically(CHECKED_RECORD, `${JSON.stringify(record, null, 2)}\n`);
+  return foldPort({ runDir, formatOnto, patch: outcome.patch, features });
+}
+
+/**
+ * The candidate whose checks last passed (checkOnSeat's record), or null: its key is the tree the
+ * seat checked, upstream's Node major, the checks (specs and tag) and the tag a port was formatted
+ * onto, so any change to the candidate, the job's own files or upstream's tag checks it anew. A
+ * run whose build host was busy after the checks thus needs only the host the next hour (ALM-7728).
+ */
+export function readChecked() {
+  try {
+    return JSON.parse(readFileSync(CHECKED_RECORD, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** The formatter's `patch` from the seat folded into the port here (formatPort); the features. */
+function foldPort({ runDir, formatOnto, patch, features }) {
   if (!formatOnto) return features;
   const apply = ({ cwd }) => {
-    if (!outcome.patch) return;
-    run("git", ["apply", "--binary", "-"], {
-      step: "format-port",
-      runDir,
-      cwd,
-      input: outcome.patch,
-    });
+    if (!patch) return;
+    run("git", ["apply", "--binary", "-"], { step: "format-port", runDir, cwd, input: patch });
   };
   formatPort(formatOnto, { runDir, format: apply });
   return featureSubjects(commitSubjects(`${formatOnto}..HEAD`, runDir));
