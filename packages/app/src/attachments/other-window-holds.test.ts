@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HoldChannel, WindowCloseSource } from "@/attachments/other-window-holds";
 import type { AttachmentMetadata, AttachmentStore } from "@/attachments/types";
 
@@ -151,14 +151,43 @@ async function openWindow(
   return service;
 }
 
-function settle(ms = 5): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+// The windows' timers (discovery, replies, holds) and the bus's deliveries run on fake timers, so
+// their order is the test's own and no load on the machine running it can reorder them (ALM-7728).
+
+/** Lets `ms` of the windows' time pass. */
+async function settle(ms = 5): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
+}
+
+/**
+ * Waits for `work`, letting the windows' time run on only while it is still pending: first all
+ * that can happen now, then up to the next timer, and so on.
+ */
+async function drive<T>(work: Promise<T>): Promise<T> {
+  let done = false;
+  const watched = work
+    .finally(() => {
+      done = true;
+    })
+    .catch(() => undefined);
+  for (let step = 0; step < 10_000; step += 1) {
+    await vi.advanceTimersByTimeAsync(0);
+    if (done) break;
+    await vi.advanceTimersToNextTimerAsync();
+  }
+  await watched;
+  return work;
 }
 
 const bytes = { bytes: new Uint8Array([1, 2, 3]), mimeType: "image/png" };
 
 describe("attachment sweeps across app windows", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
   afterEach(() => {
+    vi.useRealTimers();
     vi.resetModules();
   });
 
@@ -170,7 +199,7 @@ describe("attachment sweeps across app windows", () => {
     const windowB = await openWindow(bus.channel(), shared.store);
     await settle();
 
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
 
     expect(Array.from(shared.ids)).toEqual(["screenshot"]);
   });
@@ -182,7 +211,7 @@ describe("attachment sweeps across app windows", () => {
     windowA.setWindowAttachmentIdsCollector(() => ["screenshot"]);
     const windowB = await openWindow(bus.channel(), shared.store);
 
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
 
     expect(Array.from(shared.ids)).toEqual(["screenshot"]);
   });
@@ -194,8 +223,8 @@ describe("attachment sweeps across app windows", () => {
     const windowB = await openWindow(bus.channel(), shared.store);
     await settle();
 
-    await windowA.persistAttachmentFromBytes({ id: "picked", ...bytes });
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowA.persistAttachmentFromBytes({ id: "picked", ...bytes }));
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
 
     expect(Array.from(shared.ids)).toEqual(["picked"]);
   });
@@ -216,7 +245,7 @@ describe("attachment sweeps across app windows", () => {
     expect(shared.saves).toEqual([]);
 
     openSweep();
-    await Promise.all([sweep, save]);
+    await drive(Promise.all([sweep, save]));
 
     expect(shared.saves).toEqual(["late"]);
     expect(Array.from(shared.ids)).toEqual(["late"]);
@@ -233,12 +262,12 @@ describe("attachment sweeps across app windows", () => {
     silentWindow.send({ type: "hello", from: "silent" });
     await settle();
 
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
     expect(Array.from(shared.ids)).toEqual(["orphan"]);
 
     // Two requests missed in a row and silent past the hold timeout: gone.
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
     expect(Array.from(shared.ids)).toEqual([]);
   });
 
@@ -254,16 +283,16 @@ describe("attachment sweeps across app windows", () => {
     const save = windowA.persistAttachmentFromBytes({ id: "large", ...bytes });
     await settle();
 
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
     expect(Array.from(shared.ids)).toEqual(["screenshot", "orphan"]);
     // A sweep queued behind the first (a draft saved meanwhile) still waits for A.
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
     expect(Array.from(shared.ids)).toEqual(["screenshot", "orphan"]);
     openSave();
-    await save;
+    await drive(save);
     await settle();
 
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
     expect(Array.from(shared.ids).toSorted()).toEqual(["large", "screenshot"]);
   });
 
@@ -281,10 +310,10 @@ describe("attachment sweeps across app windows", () => {
       sweepEnded = true;
     })();
     await settle();
-    await windowB.persistAttachmentFromBytes({ id: "pasted", ...bytes });
+    await drive(windowB.persistAttachmentFromBytes({ id: "pasted", ...bytes }));
 
     expect(sweepEnded).toBe(false);
-    await sweep;
+    await drive(sweep);
   });
 
   it("lets the windows that answered save while it waits on one that does not", async () => {
@@ -302,10 +331,10 @@ describe("attachment sweeps across app windows", () => {
       sweepEnded = true;
     })();
     await settle();
-    await windowA.persistAttachmentFromBytes({ id: "pasted-in-a", ...bytes });
+    await drive(windowA.persistAttachmentFromBytes({ id: "pasted-in-a", ...bytes }));
 
     expect(sweepEnded).toBe(false);
-    await sweep;
+    await drive(sweep);
   });
 
   it("learns a window opened while it was away before its next sweep", async () => {
@@ -323,7 +352,7 @@ describe("attachment sweeps across app windows", () => {
     await settle(30);
     channelA.freeze(false);
     page.show(true);
-    await windowA.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowA.garbageCollectAttachments({ referencedIds: new Set() }));
 
     expect(Array.from(shared.ids)).toEqual(["opened-meanwhile"]);
   });
@@ -345,13 +374,13 @@ describe("attachment sweeps across app windows", () => {
 
     // Frozen with no pagehide: B misses it twice, past the hold timeout, and drops it.
     channelA.freeze(true);
-    await windowB.garbageCollectAttachments({ referencedIds: new Set(["screenshot"]) });
-    await windowB.garbageCollectAttachments({ referencedIds: new Set(["screenshot"]) });
-    await windowB.garbageCollectAttachments({ referencedIds: new Set(["screenshot"]) });
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set(["screenshot"]) }));
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set(["screenshot"]) }));
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set(["screenshot"]) }));
     channelA.freeze(false);
     page.resume();
     await settle(30);
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
 
     expect(Array.from(shared.ids)).toEqual(["screenshot"]);
   });
@@ -386,7 +415,7 @@ describe("attachment sweeps across app windows", () => {
     await settle();
     if (!seen.ping) throw new Error("B did not ping");
     windowC.send({ type: "pong", from: "c", to: seen.ping.from, sweepId: seen.ping.sweepId });
-    await sweep;
+    await drive(sweep);
 
     expect(Array.from(shared.ids)).toEqual(["screenshot"]);
   });
@@ -406,7 +435,7 @@ describe("attachment sweeps across app windows", () => {
     await settle();
     expect(shared.saves).toEqual([]);
     openSweep();
-    await Promise.all([sweep, save]);
+    await drive(Promise.all([sweep, save]));
 
     expect(Array.from(shared.ids)).toEqual(["saved-in-new-window"]);
   });
@@ -424,7 +453,7 @@ describe("attachment sweeps across app windows", () => {
     const sweep = windowB.garbageCollectAttachments({ referencedIds: new Set() });
     await settle(40);
     openSave();
-    await Promise.all([sweep, save]);
+    await drive(Promise.all([sweep, save]));
 
     expect(Array.from(shared.ids).toSorted()).toEqual(["large", "orphan"]);
   });
@@ -460,7 +489,7 @@ describe("attachment sweeps across app windows", () => {
       sweepId: seen.request.sweepId,
       ids: [],
     });
-    await Promise.all([sweep, save]);
+    await drive(Promise.all([sweep, save]));
 
     expect(Array.from(shared.ids)).toEqual(["saved-in-new-window"]);
   });
@@ -478,7 +507,7 @@ describe("attachment sweeps across app windows", () => {
     await settle();
     page.show(true);
     await settle();
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
 
     expect(Array.from(shared.ids)).toEqual(["screenshot"]);
   });
@@ -493,7 +522,7 @@ describe("attachment sweeps across app windows", () => {
     closedWindow.send({ type: "bye", from: "closed" });
     await settle();
 
-    await windowB.garbageCollectAttachments({ referencedIds: new Set() });
+    await drive(windowB.garbageCollectAttachments({ referencedIds: new Set() }));
 
     expect(Array.from(shared.ids)).toEqual([]);
   });
