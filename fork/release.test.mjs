@@ -1798,7 +1798,7 @@ test("a candidate whose checks passed is not checked again; its port folds from 
   assert.equal(signing("show", `HEAD:${FIRST}`), "the fork's a, formatted");
   assert.match(
     readFileSync(path.join(runDir, "..", "..", "job.log"), "utf8"),
-    /for this candidate; not run again/,
+    /logs in runs\/2026-12-09T18-00-00 for this candidate; not run again/,
   );
   // A job script edited past the tree (a hand run from a worktree) checks anew.
   const edited = mkdtempSync(path.join(os.tmpdir(), "fork-job-"));

@@ -1781,7 +1781,8 @@ export function checkOnSeat({ runDir, checks, formatOnto, major, features, seat 
   const key = { tree: job.tree, script: scriptSum, nodeMajor: major, checks, formatOnto };
   const passed = readChecked();
   if (passed && JSON.stringify(passed.key) === JSON.stringify(key)) {
-    log(`  checks passed on ${passed.host} at ${passed.at} for this candidate; not run again`);
+    const logs = passed.run ? `, logs in runs/${passed.run}` : "";
+    log(`  checks passed on ${passed.host} at ${passed.at}${logs} for this candidate; not run again`);
     return foldPort({ runDir, formatOnto, patch: passed.patch, features });
   }
   log("  checking on a px box");
@@ -1815,16 +1816,18 @@ export function checkOnSeat({ runDir, checks, formatOnto, major, features, seat 
     throw new StepFailure(outcome.step, `${outcome.message} (on ${payload.host})`, failed);
   }
   log(`  checks on ${payload.host} ok (${Math.round((Date.now() - started) / 1000)} s)`);
-  const record = { key, host: payload.host, at: now(), patch: outcome.patch ?? "" };
+  const run = path.basename(runDir);
+  const record = { key, host: payload.host, at: now(), run, patch: outcome.patch ?? "" };
   writeAtomically(CHECKED_RECORD, `${JSON.stringify(record, null, 2)}\n`);
   return foldPort({ runDir, formatOnto, patch: outcome.patch, features });
 }
 
 /**
  * The candidate whose checks last passed (checkOnSeat's record), or null: its key is the tree the
- * seat checked, the sha256 of the job script it ran, upstream's Node major, the checks (specs and tag) and the tag a port was formatted
- * onto, so any change to the candidate, the job's own files or upstream's tag checks it anew. A
- * run whose build host was busy after the checks thus needs only the host the next hour (ALM-7728).
+ * seat checked, the sha256 of the job script it ran, upstream's Node major, the checks (specs and
+ * tag) and the tag a port was formatted onto, so any change to the candidate, the job script or
+ * upstream's tag checks it anew; `run` names the run folder that holds its step logs. A run whose
+ * build host was busy after the checks thus needs only the host the next hour (ALM-7728).
  */
 export function readChecked() {
   try {
