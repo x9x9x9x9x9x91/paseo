@@ -57,6 +57,7 @@ import {
   releaseKey,
   releaseNotices,
   retriedPasses,
+  seatNode,
   signedBy,
   sameRequirement,
   shellLine,
@@ -1489,14 +1490,91 @@ test("a fold that loses a change of the port fails the step", (t) => {
   assert.equal(out("ls-tree", "--name-only", "HEAD", "--", "packages/app/src/merged.ts"), "");
 });
 
-// The signing Mac's takeFormattedPort in a child process, its job folder the test's own.
-const TAKE_RUN = `
-const { takeFormattedPort } = await import(process.env.JOB_URL);
-const { head, runDir, formatOnto = "v0.11.4" } = JSON.parse(process.env.RUN);
+// The signing Mac's checkOnSeat in a child process, its job folder (PASEO_FORK_ROOT) the test's
+// own and its lane-test-seat the fixture's (PASEO_FORK_SEAT): what it returns, or what it threw.
+const SEAT_RUN = `
+const { checkOnSeat } = await import(process.env.JOB_URL);
 const before = ["the features before the fold"];
-const features = takeFormattedPort({ ctx: { host: "build-host" }, formatOnto, head, features: before, runDir });
-process.stdout.write("\\n" + JSON.stringify({ features, same: features === before }) + "\\n");
+let out;
+try {
+  const features = checkOnSeat({ ...JSON.parse(process.env.RUN), features: before });
+  out = { features, same: features === before };
+} catch (error) {
+  out = { error: error.constructor.name, step: error.step, message: error.message, log: error.logFile };
+}
+process.stdout.write("\\n" + JSON.stringify(out) + "\\n");
 `;
+
+// A stand-in for lane-test-seat --tree: CMD runs in a copy of the caller's checkout at its HEAD,
+// after the install (npm ci) a copy gets, its stdin the caller's, its pick line on stderr as
+// lane-test-seat's. FIXTURE_SEAT_MODE makes it a seat with no box (busy), a box lost before the copy
+// reached it (lost), a ship that failed on the tree (unshipped), one whose install failed before
+// CMD (broken), one cut after its start (cut) or
+// whose link dropped then (dropped), or one whose copy holds another tree (other).
+const FAKE_SEAT = `#!/bin/sh
+case "$FIXTURE_SEAT_MODE" in
+  busy) echo "linux: none — px1 has no core free for a run" >&2; exit 1 ;;
+esac
+echo "linux: px9, load 0.1 a core — CMD runs there" >&2
+case "$FIXTURE_SEAT_MODE" in
+  lost) echo "tree: no copy of this worktree held on px9 (no answer, exit 255)" >&2; exit 1 ;;
+  unshipped) echo "tree: a first ship to px9, with no other copy of the repo there" >&2
+    echo "tree: rsync to px9:~/Coding/_tree/paseo/build-1a2b3c exited 23" >&2; exit 1 ;;
+esac
+echo "tree: $PWD -> px9:~/Coding/_tree/paseo/build-1a2b3c, 12 files" >&2
+case "$FIXTURE_SEAT_MODE" in
+  broken) echo "npm error code EUSAGE" >&2; exit 1 ;;
+  cut) echo fork-seat-start; exit 1 ;;
+  dropped) echo fork-seat-start; exit 255 ;;
+  dropped-early) exit 255 ;;
+esac
+while [ "$1" != "--" ]; do shift; done
+shift
+c=$(mktemp -d)/copy
+head=$(git rev-parse HEAD)
+git clone -q --no-checkout "$PWD" "$c" && cd "$c" && git checkout -q "$head" || exit 1
+if [ "$FIXTURE_SEAT_MODE" = dirty ]; then echo "// left by a run" >> scripts/gate.mjs; fi
+if [ "$FIXTURE_SEAT_MODE" = other ]; then echo stray > stray.txt && git add stray.txt && git -c user.name=f -c user.email=f@x commit -q -m stray; fi
+node scripts/npm-retry.mjs && exec "$@"
+`;
+
+// The fixture's own checkout as a signing Mac's build clone, a lane-test-seat stand-in beside it.
+function seatFixture(t, repo) {
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "fork-seat-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const signRoot = path.join(scratch, "sign");
+  const runDir = path.join(signRoot, "runs", "2026-12-09T18-00-00");
+  mkdirSync(runDir, { recursive: true });
+  const cloned = spawnSync("git", ["clone", "-q", repo, path.join(signRoot, "build")]);
+  assert.equal(cloned.status, 0, String(cloned.stderr));
+  const seat = path.join(scratch, "lane-test-seat");
+  writeFileSync(seat, FAKE_SEAT, { mode: 0o755 });
+  const gateSaw = path.join(scratch, "gate-saw");
+  const signing = (...args) =>
+    spawnSync("git", args, { cwd: path.join(signRoot, "build"), encoding: "utf8" }).stdout.trim();
+  const check = (run, mode = "") => {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", SEAT_RUN], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
+        PASEO_FORK_ROOT: signRoot,
+        PASEO_FORK_SEAT: mode === "missing" ? `${seat}.gone` : seat,
+        JOB_URL: new URL("./release.mjs", import.meta.url).href,
+        RUN: JSON.stringify({
+          runDir,
+          major: Number(process.versions.node.split(".")[0]),
+          ...run,
+        }),
+        FIXTURE_GATE_SAW: gateSaw,
+        FIXTURE_SEAT_MODE: mode,
+      },
+    });
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    return JSON.parse(result.stdout.trim().split("\n").at(-1));
+  };
+  return { runDir, gateSaw, signing, check, build: path.join(signRoot, "build") };
+}
 
 // What the build host's app half runs, as a fixture's own package scripts: npm ci leaves electron's
 // installer and playwright, the formatter writes the port's formatted text, the gate's format
@@ -1547,9 +1625,34 @@ mkdirSync("packages/desktop/release/mac-arm64/Paseo.app", { recursive: true });
 `,
 };
 
-test("the port the build host formats is the head the signing Mac takes and pushes", (t) => {
-  const { repo, git, write, commit, out } = formatRepo(t);
+// The fixture's scripts, the signing hook its job imports, and a formatter that rewrites an
+// upstream file too, which the checks read as the fold leaves it: upstream's.
+function seatScripts(write, packageScripts = {}) {
   for (const [file, text] of Object.entries(HOST_SCRIPTS)) write(file, text);
+  const manifest = JSON.parse(HOST_SCRIPTS["package.json"]);
+  Object.assign(manifest.scripts, packageScripts);
+  write("package.json", `${JSON.stringify(manifest)}\n`);
+  write("fork/sign-mac.cjs", readFileSync(new URL("./sign-mac.cjs", import.meta.url), "utf8"));
+  write(
+    "scripts/format.mjs",
+    `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(FIRST)}, "the fork's a, formatted\\n");
+writeFileSync(${JSON.stringify(SECOND)}, "upstream's b\\n");
+writeFileSync("packages/app/src/upstreams.ts", "upstream's own file, formatted\\n");
+`,
+  );
+  write(
+    "scripts/gate.mjs",
+    `import { readFileSync, writeFileSync } from "node:fs";
+const read = (file) => readFileSync(file, "utf8");
+writeFileSync(process.env.FIXTURE_GATE_SAW, read(${JSON.stringify(FIRST)}) + read("packages/app/src/upstreams.ts"));
+`,
+  );
+}
+
+test("the px box formats the port and checks it as formatted, and the signing Mac folds that head", (t) => {
+  const { repo, git, write, commit, out } = formatRepo(t);
+  seatScripts(write);
   commit("upstream's scripts");
   git("tag", "-f", "v0.11.4");
   write(FIRST, "the fork's a,  as the agent left it\n");
@@ -1559,144 +1662,158 @@ test("the port the build host formats is the head the signing Mac takes and push
   write("fork/job.mjs", "the job\n");
   commit("fork: the job's own file");
   const candidate = out("rev-parse", "HEAD");
-  git("update-ref", "refs/heads/fork-candidate", candidate);
-  const scratch = mkdtempSync(path.join(os.tmpdir(), "fork-hosts-"));
-  t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const hostRoot = path.join(scratch, "host");
-  const signRoot = path.join(scratch, "sign");
-  const runName = "2026-11-22T03-00-00";
-  mkdirSync(path.join(hostRoot, "runs", runName), { recursive: true });
-  mkdirSync(path.join(signRoot, "runs", runName), { recursive: true });
-  symlinkSync(repo, path.join(hostRoot, "build"));
-  // The signing Mac's clone stands at the candidate it sent, as the formatter left it alone.
-  const cloned = spawnSync("git", ["clone", "-q", repo, path.join(signRoot, "build")]);
-  assert.equal(cloned.status, 0, String(cloned.stderr));
-  const job = {
-    version: "0.11.4-fork.1",
-    owner: "fork",
-    nodeMajor: 22,
-    checks: { specs: [], tag: "v0.11.4" },
-  };
-  writeFileSync(
-    path.join(hostRoot, "runs", runName, "host-job.json"),
-    JSON.stringify({ ...job, formatOnto: "v0.11.4" }),
-  );
-  // brew, ditto and ssh stand in for the Mac's own; the host's home holds its job folder.
-  const bin = path.join(scratch, "bin");
-  const home = path.join(scratch, "home");
-  mkdirSync(bin);
-  mkdirSync(path.join(home, "Coding/_forks"), { recursive: true });
-  symlinkSync(hostRoot, path.join(home, "Coding/_forks/paseo-release"));
-  writeFileSync(path.join(bin, "brew"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  writeFileSync(path.join(bin, "ditto"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const fakeSsh = path.join(bin, "fake-ssh");
-  writeFileSync(
-    fakeSsh,
-    [
-      "#!/bin/sh",
-      "for last; do :; done",
-      'cd "$FAKE_HOME" || exit 1',
-      'case "$last" in',
-      '  "git-upload-pack "*) eval "exec git upload-pack ${last#git-upload-pack }" ;;',
-      "  *) exit 2 ;;",
-      "esac",
-      "",
-    ].join("\n"),
-    { mode: 0o755 },
-  );
-  const jobUrl = new URL("./release.mjs", import.meta.url);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
-  const gateSaw = path.join(scratch, "gate-saw");
-  const host = spawnSync(
-    process.execPath,
-    [fileURLToPath(jobUrl), "--build-host", "app", runName],
-    { encoding: "utf8", env: { ...env, PASEO_FORK_ROOT: hostRoot, FIXTURE_GATE_SAW: gateSaw } },
-  );
-  const resultFile = path.join(hostRoot, "runs", runName, "host-result-app.json");
-  const result = JSON.parse(readFileSync(resultFile, "utf8"));
-  assert.equal(host.status, 0, `${host.stdout}${host.stderr}${JSON.stringify(result)}`);
-  assert.equal(result.ok, true);
-  assert.notEqual(result.head, candidate);
-  assert.equal(out("rev-parse", "refs/heads/fork-formatted"), result.head);
+  const { runDir, gateSaw, signing, check } = seatFixture(t, repo);
+  const result = check({ checks: { specs: [], tag: "v0.11.4" }, formatOnto: "v0.11.4" });
+  // The fix that only the formatter undoes leaves the port, and its features with it.
+  assert.deepEqual(result, { features: ["feat(app): the fork's a"], same: false });
+  assert.notEqual(signing("rev-parse", "HEAD"), candidate);
   assert.equal(
-    out("log", "--format=%s", `v0.11.4..${result.head}`),
+    signing("log", "--format=%s", "v0.11.4..HEAD"),
     "fork: the job's own file\nfeat(app): the fork's a",
   );
-  assert.equal(out("show", `${result.head}:${FIRST}`), "the fork's a, formatted");
-  assert.equal(out("show", `${result.head}:${SECOND}`), "upstream's b");
-  // The gate checks and the build builds the formatted tree, which hostPhase formats first.
-  assert.equal(readFileSync(gateSaw, "utf8"), "the fork's a, formatted\n");
-  const plan = JSON.parse(readFileSync(path.join(hostRoot, "runs", runName, "sign-plan.json")));
-  assert.equal(plan.a, "the fork's a, formatted\n");
-  const sign = spawnSync(process.execPath, ["--input-type=module", "-e", TAKE_RUN], {
-    encoding: "utf8",
-    env: {
-      ...env,
-      PASEO_FORK_ROOT: signRoot,
-      JOB_URL: jobUrl.href,
-      RUN: JSON.stringify({ head: result.head, runDir: path.join(signRoot, "runs", runName) }),
-      GIT_SSH_COMMAND: fakeSsh,
-      GIT_SSH_VARIANT: "simple",
-      FAKE_HOME: home,
-    },
-  });
-  assert.equal(sign.status, 0, `${sign.stdout}${sign.stderr}`);
-  // release() pushes and tags HEAD: the head the build host checked, built and formatted.
-  assert.deepEqual(JSON.parse(sign.stdout.trim().split("\n").at(-1)).features, [
-    "feat(app): the fork's a",
-  ]);
-  const signing = (...args) =>
-    spawnSync("git", args, { cwd: path.join(signRoot, "build"), encoding: "utf8" }).stdout.trim();
-  assert.equal(signing("rev-parse", "HEAD"), result.head);
+  assert.equal(signing("show", `HEAD:${FIRST}`), "the fork's a, formatted");
+  assert.equal(signing("show", `HEAD:${SECOND}`), "upstream's b");
+  assert.equal(signing("show", "HEAD:packages/app/src/upstreams.ts"), "upstream's own file");
   assert.equal(signing("status", "--porcelain"), "");
+  // The checks read the tree the fold makes: the port formatted, upstream's files as upstream's.
+  assert.equal(readFileSync(gateSaw, "utf8"), "the fork's a, formatted\nupstream's own file\n");
+  // The step logs come back; the result line, which carried them, leaves the seat's log.
+  const seatLog = readFileSync(path.join(runDir, "seat.log"), "utf8");
+  assert.match(seatLog, /^fork-seat-start$/m);
+  assert.doesNotMatch(seatLog, /fork-seat-result/);
+  for (const step of ["format-port", "format", "lint", "app-unit"]) {
+    assert.ok(existsSync(path.join(runDir, `${step}.log`)), step);
+  }
 });
 
-test("the signing Mac fetches no port when there is none or it already stands at it", (t) => {
-  const { repo, write, commit, out } = formatRepo(t);
+test("a candidate with no port to format keeps its head and features once the px box passes it", (t) => {
+  const { repo, git, write, commit, out } = formatRepo(t);
+  seatScripts(write);
+  commit("upstream's scripts");
+  git("tag", "-f", "v0.11.4");
   write(FIRST, "the fork's a\n");
   commit("feat(app): the fork's a");
-  const scratch = mkdtempSync(path.join(os.tmpdir(), "fork-hosts-"));
-  t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const signRoot = path.join(scratch, "sign");
-  const runDir = path.join(signRoot, "runs", "2026-11-22T03-00-00");
-  mkdirSync(runDir, { recursive: true });
-  const cloned = spawnSync("git", ["clone", "-q", repo, path.join(signRoot, "build")]);
-  assert.equal(cloned.status, 0, String(cloned.stderr));
-  const signing = (...args) =>
-    spawnSync("git", args, { cwd: path.join(signRoot, "build"), encoding: "utf8" }).stdout.trim();
-  const head = signing("rev-parse", "HEAD");
-  // Any ssh, the build host's fetch's too, leaves a mark and fails.
-  const called = path.join(scratch, "ssh-called");
-  const failSsh = path.join(scratch, "fail-ssh");
-  writeFileSync(failSsh, `#!/bin/sh\necho "$@" >> "${called}"\nexit 1\n`, { mode: 0o755 });
-  const take = (formatOnto, portHead) =>
-    spawnSync(process.execPath, ["--input-type=module", "-e", TAKE_RUN], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PASEO_FORK_ROOT: signRoot,
-        JOB_URL: new URL("./release.mjs", import.meta.url).href,
-        RUN: JSON.stringify({ head: portHead, runDir, formatOnto }),
-        GIT_SSH_COMMAND: failSsh,
-        GIT_SSH_VARIANT: "simple",
-      },
-    });
-  const other = out("rev-parse", "HEAD~1");
-  for (const [formatOnto, portHead] of [
-    [null, other],
-    ["v0.11.4", head],
-    ["v0.11.4", null],
-  ]) {
-    const sign = take(formatOnto, portHead);
-    assert.equal(sign.status, 0, `${sign.stdout}${sign.stderr}`);
-    assert.deepEqual(JSON.parse(sign.stdout.trim().split("\n").at(-1)), {
-      features: ["the features before the fold"],
-      same: true,
-    });
-    assert.equal(signing("rev-parse", "HEAD"), head);
-    assert.equal(signing("for-each-ref", "refs/heads/fork-formatted"), "");
-  }
-  assert.equal(existsSync(called), false);
+  const { gateSaw, signing, check, build } = seatFixture(t, repo);
+  // A file a run left untracked in the build clone never reaches the box's copy.
+  writeFileSync(path.join(build, "left-behind.txt"), "a conflict agent's scratch\n");
+  const result = check({ checks: { specs: [], tag: "v0.11.4" }, formatOnto: null });
+  assert.deepEqual(result, { features: ["the features before the fold"], same: true });
+  assert.equal(existsSync(path.join(build, "left-behind.txt")), false);
+  assert.equal(signing("rev-parse", "HEAD"), out("rev-parse", "HEAD"));
+  // No formatter ran: the checks read the candidate as it is.
+  assert.equal(readFileSync(gateSaw, "utf8"), "the fork's a\nupstream's own file\n");
+});
+
+test("a red check on the px box fails the run at its step with its log, before any build host", (t) => {
+  const { repo, git, write, commit } = formatRepo(t);
+  seatScripts(write, { lint: "exit 3" });
+  commit("upstream's scripts");
+  git("tag", "-f", "v0.11.4");
+  write(FIRST, "the fork's a\n");
+  commit("feat(app): the fork's a");
+  const { runDir, check } = seatFixture(t, repo);
+  const result = check({ checks: { specs: [], tag: "v0.11.4" }, formatOnto: null });
+  assert.equal(result.error, "StepFailure");
+  assert.equal(result.step, "lint");
+  assert.match(result.message, new RegExp(`\\(on ${os.hostname()}\\)$`));
+  assert.equal(result.log, path.join(runDir, "lint.log"));
+  assert.match(readFileSync(result.log, "utf8"), /exit=3/);
+  // The checks before it ran, and none after it.
+  assert.ok(existsSync(path.join(runDir, "format.log")));
+  assert.equal(existsSync(path.join(runDir, "typecheck.log")), false);
+});
+
+test("no px box or a dropped link is busy; a box that broke before, during or on another tree fails at seat", (t) => {
+  const { repo, git, write, commit } = formatRepo(t);
+  seatScripts(write);
+  commit("upstream's scripts");
+  git("tag", "-f", "v0.11.4");
+  const { check } = seatFixture(t, repo);
+  const run = { checks: { specs: [], tag: "v0.11.4" }, formatOnto: null };
+  const busy = check(run, "busy");
+  assert.equal(busy.error, "HostAway");
+  assert.match(busy.message, /no px box ran the checks \(lane-test-seat exit 1: linux: none — px1/);
+  const lost = check(run, "lost");
+  assert.equal(lost.error, "HostAway");
+  assert.match(
+    lost.message,
+    /px9 was picked for the checks but never got the copy \(lane-test-seat exit 1\)/,
+  );
+  // A ship that failed on the tree's own files is no busy box: counted, its notes the log.
+  const unshipped = check(run, "unshipped");
+  assert.deepEqual([unshipped.error, unshipped.step], ["StepFailure", "seat"]);
+  assert.match(readFileSync(unshipped.log, "utf8"), /rsync to px9:.* exited 23/);
+  const dropped = check(run, "dropped");
+  assert.equal(dropped.error, "HostAway");
+  assert.match(dropped.message, /the link to px9 dropped \(exit 255\)/);
+  // A link that drops after the ship, before the checks start, counts nothing either.
+  const early = check(run, "dropped-early");
+  assert.equal(early.error, "HostAway");
+  assert.match(early.message, /the link to px9 dropped \(exit 255\)/);
+  // No lane-test-seat at its path is the job's own fault, never a busy box.
+  const missing = check(run, "missing");
+  assert.deepEqual([missing.error, missing.step], ["StepFailure", "seat"]);
+  assert.match(missing.message, /lane-test-seat at .*\.gone could not run: .*ENOENT/);
+  // A copy whose tracked files are not its HEAD's checks another tree.
+  const dirty = check(run, "dirty");
+  assert.deepEqual([dirty.error, dirty.step], ["StepFailure", "seat"]);
+  assert.match(dirty.message, /the seat's copy differs from its HEAD in scripts\/gate\.mjs/);
+  // The box was had: its install's failure is the candidate's or the copy's, counted and told.
+  const broken = check(run, "broken");
+  assert.deepEqual([broken.error, broken.step], ["StepFailure", "seat"]);
+  assert.match(
+    broken.message,
+    /px9 took the checks but never started them \(lane-test-seat exit 1\)/,
+  );
+  assert.match(readFileSync(broken.log, "utf8"), /npm error code EUSAGE/);
+  const cut = check(run, "cut");
+  assert.deepEqual([cut.error, cut.step], ["StepFailure", "seat"]);
+  assert.match(cut.message, /the checks on px9 ended with exit 1 and no result/);
+  const other = check(run, "other");
+  assert.deepEqual([other.error, other.step], ["StepFailure", "seat"]);
+  assert.match(
+    other.message,
+    /the seat's copy holds tree [0-9a-f]+, not the candidate's [0-9a-f]+/,
+  );
+});
+
+test("the checks run on the seat's own Node when it is upstream's major, else on one fetched once", (t) => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "fork-seat-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const fetched = [];
+  const fetch = (major, dir) => {
+    fetched.push([major, dir]);
+    mkdirSync(path.join(dir, "bin"), { recursive: true });
+    writeFileSync(path.join(dir, "bin", "node"), "");
+  };
+  const cwd = path.join(home, "tree");
+  const lock = (version) => {
+    mkdirSync(cwd, { recursive: true });
+    const packages = { "node_modules/playwright-core": { version } };
+    writeFileSync(path.join(cwd, "package-lock.json"), JSON.stringify({ packages }));
+  };
+  lock("1.60.0");
+  assert.equal(seatNode(22, { home, running: "22.23.5", fetch, cwd }), null);
+  assert.equal(seatNode("22", { home, running: "22.1.0", fetch, cwd }), null);
+  const dir = path.join(home, ".cache/paseo-fork/node-24");
+  const first = seatNode(24, { home, running: "22.23.5", fetch, cwd });
+  assert.equal(first.PATH.split(":")[0], `${dir}/bin`);
+  assert.equal(
+    seatNode(24, { home, running: "26.0.0", fetch, cwd }).PATH.split(":")[0],
+    `${dir}/bin`,
+  );
+  assert.deepEqual(fetched, [[24, dir]]);
+  // A Playwright before 1.60 hangs its browser install on Node 24.16+: no other major for it.
+  lock("1.58.2");
+  assert.equal(seatNode(22, { home, running: "22.23.5", fetch, cwd }), null);
+  assert.throws(
+    () => seatNode(24, { home, running: "22.23.5", fetch, cwd }),
+    (error) => {
+      assert.equal(error.step, "node");
+      assert.match(error.message, /Playwright 1\.58\.2 hangs installing browsers on Node 24\.16\+/);
+      return true;
+    },
+  );
 });
 
 test("a port the formatter leaves alone keeps its head", (t) => {
