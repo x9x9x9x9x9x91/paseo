@@ -1796,14 +1796,26 @@ test("a candidate whose checks passed is not checked again; its port folds from 
   assert.deepEqual(again.features, ["feat(app): the fork's a"]);
   assert.equal(signing("rev-parse", "HEAD^{tree}"), folded);
   assert.equal(signing("show", `HEAD:${FIRST}`), "the fork's a, formatted");
-  assert.match(readFileSync(path.join(runDir, "..", "..", "job.log"), "utf8"), /for this candidate; not run again/);
+  assert.match(
+    readFileSync(path.join(runDir, "..", "..", "job.log"), "utf8"),
+    /for this candidate; not run again/,
+  );
   // Another tree, or other checks on the same tree, are checked anew: the full seat says so.
   signing("checkout", "-q", "-f", "--detach", candidate);
-  const otherSpecs = check({ ...run, checks: { specs: ["e2e/browser/x.spec.ts"], tag: "v0.11.4" } }, "busy");
+  const otherSpecs = check(
+    { ...run, checks: { specs: ["e2e/browser/x.spec.ts"], tag: "v0.11.4" } },
+    "busy",
+  );
   assert.equal(otherSpecs.error, "HostAway");
   writeFileSync(path.join(build, FIRST), "the fork's a, changed\n");
   spawnSync("git", ["-C", build, "commit", "-qam", "feat(app): a again", "--no-verify"], {
-    env: { ...process.env, GIT_AUTHOR_NAME: "f", GIT_AUTHOR_EMAIL: "f@x", GIT_COMMITTER_NAME: "f", GIT_COMMITTER_EMAIL: "f@x" },
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "f",
+      GIT_AUTHOR_EMAIL: "f@x",
+      GIT_COMMITTER_NAME: "f",
+      GIT_COMMITTER_EMAIL: "f@x",
+    },
   });
   const otherTree = check(run, "busy");
   assert.equal(otherTree.error, "HostAway");
