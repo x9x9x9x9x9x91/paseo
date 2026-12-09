@@ -3,12 +3,13 @@
 // checked, built, signed, notarized and published as a GitHub release on the fork, so the
 // Mac app updates itself from there. It runs hourly on the signing Mac, mini1, as its agent
 // account's timed job, which holds no key and has the release account's program sign and
-// notarize (RELEASE_PROGRAM, ALM-4279). Nothing builds on the signing Mac: the checks, the build
-// and the packaged-app smoke run on a test Mac over ssh (`--build-host`, the same file), and the
-// signing Mac keeps what needs its keys and logins: git and GitHub, the conflict agent, signing,
+// notarize (RELEASE_PROGRAM, ALM-4279). Nothing builds on the signing Mac: the checks run on a px
+// box through lane-test-seat (`--seat-gate`), the build and the packaged-app smoke on a test Mac
+// over ssh (`--build-host`, the same file), and the signing Mac keeps what needs its keys and logins: git and GitHub, the conflict agent, signing,
 // notarizing and publishing.
 // fork/README.md has the version scheme, the failure policy and the retirement path.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
@@ -28,6 +29,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { designatedRequirement } from "./sign-mac.cjs";
 
 export const FORK_REPO = "x9x9x9x9x9x91/paseo";
@@ -156,7 +158,28 @@ export const TOOLS_PARTS = new Set([
   "pickBuildHost",
   "hostRun",
   "rsync",
-  "takeFormattedPort",
+  "SEAT",
+  "SEAT_CAP_MIN",
+  "SEAT_START",
+  "SEAT_RESULT",
+  "SEAT_SCRIPT",
+  "SEAT_NODES",
+  "seatArgs",
+  "readSeatLog",
+  "seatPick",
+  "SEAT_HOLD_LOST",
+  "seatShip",
+  "seatMiss",
+  "oldPlaywright",
+  "INSTALLED_ON",
+  "SEAT_LOCK_STAMP",
+  "installedOn",
+  "markInstalled",
+  "checkOnSeat",
+  "seatGate",
+  "formatOnSeat",
+  "seatNode",
+  "fetchNode",
   "RUN_ARTIFACTS",
   "dropArtifacts",
   "shellQuote",
@@ -181,7 +204,6 @@ export const TOOLS_PARTS = new Set([
   "rebaseOnto",
   "leaveStoppedRebase",
   "keepUpToStop",
-  "PORT_REF",
   "formatPort",
   "runFormatter",
   "pruneRuns",
@@ -233,7 +255,7 @@ const STATE_COPY =
 // The conflict agent talks to this Mac's model proxy: the signing Mac holds no login of its own.
 const PROXY_URL = process.env.PASEO_FORK_PROXY_URL ?? "http://127.0.0.1:8318";
 const AGENT_MODEL = "claude-opus-5-5";
-// The test Macs the checks and the build run on, the first that answers: the plain Mac, in its
+// The test Macs the build runs on, the first that answers: the plain Mac, in its
 // test account, as the fleet's split gives every repo that is not Night's or audio work (ALM-5418,
 // ALM-7023). Never mini1: it is the machine room, where nothing builds or tests (ALM-4328).
 export const BUILD_HOSTS = (process.env.PASEO_FORK_BUILD_HOSTS ?? "almatest@sincoder")
@@ -260,8 +282,28 @@ const HOST_PATH =
   "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 // The branch the candidate is pushed to on the build host's clone.
 const HOST_REF = "refs/heads/fork-candidate";
-// The candidate with its port formatted, which the signing Mac fetches back from the build host.
-const PORT_REF = "refs/heads/fork-formatted";
+// The checks run on a px box, through cleanlane's lane-test-seat in its warm copy of the build
+// clone, before a build host is taken, so a red candidate never holds a Mac's Max lock (checkOnSeat,
+// ALM-7728). By the full path cleanlane installs it at, whatever PATH the job runs with.
+const SEAT = process.env.PASEO_FORK_SEAT ?? path.join(os.homedir(), ".local/bin/lane-test-seat");
+// Past the seat's own 45 min, for a cold copy's install and browser download.
+const SEAT_CAP_MIN = 60;
+// What the seat's run prints: its start, once a box took it, and last its result with the step
+// logs, on one line. A run with no start found no seat.
+const SEAT_START = "fork-seat-start";
+const SEAT_RESULT = "fork-seat-result ";
+// On the seat, in the copy's top folder: the job's own release.mjs from stdin, run with the copy as
+// its build clone and the candidate's signing hook beside it for its import (seatGate).
+const SEAT_SCRIPT = [
+  `echo ${SEAT_START}`,
+  'd=$(cd "$(mktemp -d)" && pwd -P) || exit 1',
+  'ln -s "$PWD" "$d/build" && ln -s "$PWD/fork/sign-mac.cjs" "$d/sign-mac.cjs" && cat > "$d/release.mjs" && PASEO_FORK_ROOT="$d" node "$d/release.mjs" --seat-gate "$1" "$2"',
+  "s=$?",
+  'rm -rf "$d"',
+  "exit $s",
+].join("; ");
+// Where a seat keeps a Node major it fetched for the checks, under its home (seatNode).
+const SEAT_NODES = ".cache/paseo-fork";
 // ns-with-max-lock's "gave up waiting", lockf's "already locked" and ssh's "could not connect":
 // the host is busy or away, which is not the candidate's failure.
 const HOST_AWAY = new Set([75, 255]);
@@ -405,8 +447,8 @@ export function dropFromTodo(todo, drop) {
  * What a run has to do: `rebase` onto a newer upstream release, `release` a branch head the
  * fork has not published yet, `gate` one that changes only the release job's own files since the
  * published release (`toolsOnly`, onlyToolsChanged), or nothing (`current`), a head the gate
- * passed (`gatedCommit`) included. A gate-only run checks and builds the app on the build host
- * and signs, notarizes and publishes nothing, since the app it would ship is the published one
+ * passed (`gatedCommit`) included. A gate-only run checks the app on a px box and builds it on
+ * the build host and signs, notarizes and publishes nothing, since the app it would ship is the published one
  * (ALM-4638). A branch ahead of upstream's latest release (upstream took a release back) waits for
  * upstream to catch up.
  */
@@ -974,7 +1016,7 @@ function nodeMajor(tag, runDir) {
   return major;
 }
 
-/** On the build host: the checks and the build run on that Node major, installed if missing. */
+/** On the build host: the build runs on that Node major, installed if missing. */
 function nodeEnv(major, runDir) {
   const bin = `/opt/homebrew/opt/node@${major}/bin`;
   if (!existsSync(path.join(bin, "node"))) {
@@ -1072,7 +1114,8 @@ export function skipPattern(names) {
 }
 
 /**
- * The checks the build host runs before the build, in order. The app's unit tests try a failed
+ * The checks a run makes before the build, in order, on a px box (seatGate) or, in a lane's
+ * proof of the app half, on the build host. The app's unit tests try a failed
  * test once more (vitest's `--retry=1`), so one upstream timing flake does not fail a run while a
  * test that fails twice still does (ALM-4585); the verbose reporter marks each test that needed
  * its retry, for retriedPasses. A flake that fails both tries on the build Macs is left out by
@@ -1145,7 +1188,7 @@ export function staleFlakesNote(tag, flakes = UPSTREAM_FLAKES, blobs = {}) {
   };
 }
 
-/** The build host's checks (gateSteps) on the candidate of upstream's `tag`. */
+/** The checks (gateSteps) on the candidate of upstream's `tag`. */
 function gate({ runDir, env, specs, tag }) {
   if (specs.length === 0) log("  e2e skipped: the branch does not change the app");
   const blobs = flakeBlobs(UPSTREAM_FLAKES, { runDir });
@@ -1588,26 +1631,379 @@ function runHostPhase({ host, phase, runDir, timeoutMs }) {
   );
 }
 
+/** lane-test-seat's words for a run of the checks (seatGate) on a px box, in its copy of the build clone. */
+export function seatArgs(runName, job) {
+  const cap = String(SEAT_CAP_MIN);
+  return [
+    "--linux",
+    "--tree",
+    "--cap",
+    cap,
+    "--",
+    "sh",
+    "-c",
+    SEAT_SCRIPT,
+    "sh",
+    runName,
+    JSON.stringify(job),
+  ];
+}
+
 /**
- * The port the build host formatted (formatPort) becomes the candidate here, the commit it
- * checked and built, so the signed app and the pushed branch are that one. Returns the release's
- * features, read again from a new port, since a commit the fold dropped leaves them too.
+ * What a run of the checks on a seat left in its log: whether it started on a box (SEAT_START) and
+ * its result (SEAT_RESULT), whose line, the step logs inside, leaves the log.
  */
-export function takeFormattedPort({ ctx, formatOnto, head, features, runDir }) {
-  const host = ctx.host;
-  if (!formatOnto || !head || head === git(["rev-parse", "HEAD"], { runDir })) return features;
-  withHost(host, runDir, () =>
-    git(["fetch", "-q", "--no-tags", `${host}:${HOST_ROOT}/build`, `+${PORT_REF}:${PORT_REF}`], {
-      step: "build-host",
-      runDir,
-      timeoutMs: 30 * 60_000,
-    }),
+export function readSeatLog(logFile) {
+  const lines = existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n") : [];
+  const started = lines.includes(SEAT_START);
+  const at = lines.findLastIndex((line) => line.startsWith(SEAT_RESULT));
+  if (at < 0) return { started, payload: null };
+  const payload = JSON.parse(lines[at].slice(SEAT_RESULT.length));
+  writeFileSync(logFile, lines.filter((_, index) => index !== at).join("\n"));
+  return { started, payload };
+}
+
+/** lane-test-seat's pick line in its notes (`linux: <box>, load ...` or `linux: none — ...`), else null. */
+export function seatPick(notesFile) {
+  if (!existsSync(notesFile)) return null;
+  return (
+    readFileSync(notesFile, "utf8")
+      .split("\n")
+      .find((line) => line.startsWith("linux: ")) ?? null
   );
-  if (git(["rev-parse", PORT_REF], { runDir }) !== head) {
-    throw new StepFailure("build-host", `${host}'s formatted port is not the ${head} it built`);
+}
+
+// lane-test-seat's notes on a copy it could not hold on the picked box, or a box that went quiet
+// before the ship: the box's, never the tree's.
+const SEAT_HOLD_LOST =
+  /^tree: (no copy of this worktree held on|no hold on a copy on|\S+ did not answer for)/;
+
+/**
+ * What lane-test-seat's `tree: ` notes say of the copy on `box`: `shipped` when it reached the box
+ * (`tree: <top> -> <box>:~/<copy>, ...`), `lost` when the box held no copy or went quiet before it,
+ * `failed` when the ship failed otherwise, on the tree's own files as a rule (its last note).
+ */
+export function seatShip(notesFile, box) {
+  const lines = existsSync(notesFile) ? readFileSync(notesFile, "utf8").split("\n") : [];
+  const notes = lines.filter((line) => line.startsWith("tree: "));
+  if (notes.some((line) => line.includes(` -> ${box}:`))) return "shipped";
+  if (notes.length === 0 || notes.some((line) => SEAT_HOLD_LOST.test(line))) return "lost";
+  return "failed";
+}
+
+/**
+ * Why a run of the checks on a seat left no result (checkOnSeat), thrown: a missing or broken
+ * lane-test-seat, a box that took the run and broke, or one cut at its cap fails at `seat`; no box
+ * (`linux: none` or no pick), a copy the picked box could not hold (seatShip's `lost`) or a dropped
+ * link (255) is HostAway.
+ */
+function seatMiss({ ran, seat, took, logFile, notesFile }) {
+  // Its timeout and a seat that ends before reading the script (EPIPE) are read from its notes.
+  const launch = ran.error?.code;
+  if (launch && launch !== "ETIMEDOUT" && launch !== "EPIPE") {
+    throw new StepFailure("seat", `lane-test-seat at ${seat} could not run: ${ran.error.message}`);
   }
-  git(["checkout", "-q", "-f", "--detach", head], { runDir });
+  // A seat that ends before reading the script leaves EPIPE beside its own exit.
+  const exit =
+    ran.status === null ? (ran.error?.message ?? `signal ${ran.signal}`) : `exit ${ran.status}`;
+  const pick = seatPick(notesFile);
+  if (!pick || pick.startsWith("linux: none")) {
+    throw new HostAway(
+      `no px box ran the checks (lane-test-seat ${exit}: ${pick ?? tail(notesFile, 1)})`,
+    );
+  }
+  const box = pick.slice("linux: ".length).split(",")[0];
+  if (ran.status === 255) throw new HostAway(`the link to ${box} dropped (exit 255)`);
+  if (!took && seatShip(notesFile, box) === "lost") {
+    throw new HostAway(
+      `${box} was picked for the checks but never got the copy (lane-test-seat ${exit})`,
+    );
+  }
+  if (!took) {
+    const why = `${box} took the checks but never started them (lane-test-seat ${exit})`;
+    throw new StepFailure("seat", why, notesFile);
+  }
+  throw new StepFailure("seat", `the checks on ${box} ended with ${exit} and no result`, logFile);
+}
+
+/**
+ * The candidate's checks (gateSteps) on a px box, through lane-test-seat in its warm copy of the
+ * build clone at the candidate, before a build host is taken, so a red candidate never holds a
+ * Mac's Max lock (ALM-7728). A port the rebase wrote (`formatOnto`) is formatted there first and
+ * checked as formatted; the formatter's rewrite of the port's files comes back as a patch, which
+ * formatPort folds into the port here, so the head the build host builds is the one checked. The
+ * step logs come back into the run folder, and a red check fails the run at its step. A run no box
+ * took (lane-test-seat's pick line, `linux: none`, or none at all: every px box full or away), one
+ * the picked box held no copy for (seatShip's `lost`) and one whose link dropped (ssh's 255, before
+ * or during the checks) are HostAway: nothing counted, the next hour tries again. No lane-test-seat
+ * at its path fails at `seat`. A ship that failed otherwise, a box that had
+ * the copy but never started the checks (its install failed) or one that left no result (cut at its
+ * cap) fails at `seat`, so a fault there is counted and told. Returns the release's features, read
+ * again after a fold.
+ */
+export function checkOnSeat({ runDir, checks, formatOnto, major, features, seat = SEAT }) {
+  const at = { runDir };
+  const port = formatOnto
+    ? git(
+        [
+          "-c",
+          "core.quotePath=false",
+          "diff",
+          "--name-only",
+          "-z",
+          "--no-renames",
+          formatOnto,
+          "HEAD",
+        ],
+        at,
+      )
+        .split("\0")
+        .filter(Boolean)
+    : [];
+  // --tree ships untracked files too; the checks read the candidate's tree alone.
+  git(["clean", "-q", "-f", "-d"], at);
+  const job = {
+    tree: git(["rev-parse", "HEAD^{tree}"], at),
+    nodeMajor: major,
+    checks,
+    formatOnto,
+    port,
+  };
+  log("  checking on a px box");
+  const started = Date.now();
+  // The run's output and lane-test-seat's own notes each to a file, so no note splits the result.
+  const logFile = path.join(runDir, "seat.log");
+  const notesFile = path.join(runDir, "seat-notes.log");
+  const args = seatArgs(path.basename(runDir), job);
+  writeFileSync(logFile, `$ ${seat} ${args.slice(0, 5).join(" ")} ...\n`);
+  const [out, notes] = [openSync(logFile, "a"), openSync(notesFile, "w")];
+  let ran;
+  try {
+    ran = spawnSync(seat, args, {
+      cwd: BUILD,
+      input: readFileSync(fileURLToPath(import.meta.url)),
+      stdio: ["pipe", out, notes],
+      timeout: (SEAT_CAP_MIN + 30) * 60_000,
+    });
+  } finally {
+    closeSync(out);
+    closeSync(notes);
+  }
+  const { started: took, payload } = readSeatLog(logFile);
+  if (!payload) seatMiss({ ran, seat, took, logFile, notesFile });
+  for (const [name, data] of Object.entries(payload.files)) {
+    appendFileSync(path.join(runDir, path.basename(name)), gunzipSync(Buffer.from(data, "base64")));
+  }
+  const outcome = payload.result;
+  if (!outcome.ok) {
+    const failed = outcome.log ? path.join(runDir, path.basename(outcome.log)) : null;
+    throw new StepFailure(outcome.step, `${outcome.message} (on ${payload.host})`, failed);
+  }
+  log(`  checks on ${payload.host} ok (${Math.round((Date.now() - started) / 1000)} s)`);
+  if (!formatOnto) return features;
+  const apply = ({ cwd }) => {
+    if (!outcome.patch) return;
+    run("git", ["apply", "--binary", "-"], {
+      step: "format-port",
+      runDir,
+      cwd,
+      input: outcome.patch,
+    });
+  };
+  formatPort(formatOnto, { runDir, format: apply });
   return featureSubjects(commitSubjects(`${formatOnto}..HEAD`, runDir));
+}
+
+/**
+ * On a px seat, in lane-test-seat's copy of the build clone (checkOnSeat): the copy must hold the
+ * candidate's tree; the last run's ignored files go but the installed modules, as checkoutCandidate
+ * clears a build host's; a port the rebase wrote is formatted (formatOnSeat); the checks run (gate)
+ * on upstream's Node major (seatNode). The result and the run's step logs are printed last, on one
+ * line, for the signing Mac to take back.
+ */
+function seatGate(runName, jobText) {
+  const runDir = path.join(RUNS, runName);
+  mkdirSync(runDir, { recursive: true });
+  let result = { ok: true };
+  try {
+    const job = JSON.parse(jobText);
+    const tree = run("git", ["rev-parse", "HEAD^{tree}"], { quiet: true });
+    if (tree.status !== 0 || tree.stdout !== job.tree) {
+      const holds = tree.status === 0 ? `tree ${tree.stdout}` : "no git tree";
+      throw new StepFailure(
+        "seat",
+        `the seat's copy holds ${holds}, not the candidate's ${job.tree}`,
+      );
+    }
+    // The copy's files are its HEAD's, or the checks would read another tree than the one built.
+    const changed = run("git", ["diff", "--name-only", "HEAD", "--"], { quiet: true });
+    if (changed.status !== 0 || changed.stdout !== "") {
+      const which = changed.status === 0 ? changed.stdout.split("\n").join(", ") : changed.output;
+      throw new StepFailure("seat", `the seat's copy differs from its HEAD in ${which}`);
+    }
+    git(["clean", "-q", "-f", "-d", "-x", "-e", "node_modules"], { runDir });
+    const node = seatNode(job.nodeMajor, { runDir });
+    // The seat installed the modules on its own Node; another major installs them again, once.
+    if (node && !installedOn(job.nodeMajor)) {
+      runSteps([PREPARE_STEPS[0]], { runDir, env: node });
+      markInstalled(job.nodeMajor);
+    }
+    const env = node ?? {};
+    if (job.formatOnto) result.patch = formatOnSeat(job.port, { runDir, env });
+    if (job.checks) gate({ runDir, env, ...job.checks });
+  } catch (error) {
+    const failure =
+      error instanceof StepFailure ? error : new StepFailure("seat", error.stack ?? String(error));
+    result = {
+      ok: false,
+      step: failure.step,
+      message: failure.message,
+      log: failure.logFile ? path.relative(runDir, failure.logFile) : null,
+    };
+    log(`${runName}: the checks failed at ${failure.step}: ${failure.message}`);
+  }
+  const files = Object.fromEntries(
+    readdirSync(runDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map(({ name }) => [
+        name,
+        gzipSync(readFileSync(path.join(runDir, name))).toString("base64"),
+      ]),
+  );
+  process.stdout.write(
+    `\n${SEAT_RESULT}${JSON.stringify({ host: os.hostname(), result, files })}\n`,
+  );
+  return 0;
+}
+
+/**
+ * On a seat: upstream's formatter over the copy, its rewrite of a file outside the port (`port`, the
+ * files the branch changes on upstream's tag) put back, as formatPort puts it back, so the checks
+ * read the tree the fold makes. Returns the rewrite of the port's files as a patch, empty for none.
+ */
+export function formatOnSeat(port, { runDir, cwd = BUILD, env = {}, format = runFormatter }) {
+  const raw = (args) => {
+    const got = spawnSync("git", ["-c", "core.quotePath=false", ...args], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" },
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    if (got.status !== 0) {
+      throw new StepFailure(
+        "format-port",
+        `git ${args.join(" ")}: exit ${got.status}: ${got.stderr}`,
+      );
+    }
+    return got.stdout;
+  };
+  format({ runDir, cwd, env });
+  const rewritten = raw(["diff", "--name-only", "-z", "--no-renames"]).split("\0").filter(Boolean);
+  const ours = new Set(port);
+  const upstreams = rewritten.filter((file) => !ours.has(file));
+  if (upstreams.length > 0) raw(["checkout", "-q", "--", ...upstreams]);
+  const mine = rewritten.filter((file) => ours.has(file));
+  return mine.length > 0 ? raw(["diff", "--binary", "--no-renames", "--", ...mine]) : "";
+}
+
+/**
+ * On a seat: the env that puts upstream's Node `major` first, as nodeEnv does on a build host;
+ * null when the seat's own Node, which installed the copy's modules, is that major (lane-test-seat
+ * runs a tree whose Playwright predates 1.60 on Node 22, LANE-1276). Another major is fetched once
+ * into SEAT_NODES (fetchNode), and the caller installs the modules again on it; for such a tree it
+ * fails at `node` instead, as that Playwright's browser install hangs on Node 24.16+.
+ */
+export function seatNode(
+  major,
+  {
+    runDir,
+    home = os.homedir(),
+    running = process.versions.node,
+    fetch = fetchNode,
+    cwd = BUILD,
+  } = {},
+) {
+  if (Number(running.split(".")[0]) === Number(major)) return null;
+  const old = oldPlaywright(cwd);
+  if (old) {
+    const why = `this tree's Playwright ${old} hangs installing browsers on Node 24.16+, so the seat runs it on Node ${running}, not upstream's Node ${major}`;
+    throw new StepFailure("node", why);
+  }
+  const dir = path.join(home, SEAT_NODES, `node-${major}`);
+  if (!existsSync(path.join(dir, "bin", "node"))) fetch(major, dir, runDir);
+  return { PATH: `${path.join(dir, "bin")}:${process.env.PATH}` };
+}
+
+/** The playwright-core version the lockfile at `cwd` pins before 1.60, else null (seat.py's old_playwright). */
+function oldPlaywright(cwd) {
+  let lock;
+  try {
+    lock = JSON.parse(readFileSync(path.join(cwd, "package-lock.json"), "utf8"));
+  } catch {
+    return null;
+  }
+  const version = lock.packages?.["node_modules/playwright-core"]?.version;
+  const hit = typeof version === "string" ? /^(\d+)\.(\d+)\./.exec(version) : null;
+  return hit && (Number(hit[1]) < 1 || (Number(hit[1]) === 1 && Number(hit[2]) < 60))
+    ? version
+    : null;
+}
+
+// The modules a seat installed on upstream's Node major (seatGate): that major and the lockfile they
+// came from. lane-test-seat's own stamp gets the lockfile too, so its next run installs nothing.
+const INSTALLED_ON = "node_modules/.fork-seat-node";
+const SEAT_LOCK_STAMP = "node_modules/.lane-tree-lock";
+
+function installedOn(major, cwd = BUILD) {
+  try {
+    const lock = readFileSync(path.join(cwd, "package-lock.json"), "utf8");
+    const stamp = readFileSync(path.join(cwd, INSTALLED_ON), "utf8");
+    return stamp === `${major}\n${createHash("sha256").update(lock).digest("hex")}\n`;
+  } catch {
+    return false;
+  }
+}
+
+function markInstalled(major, cwd = BUILD) {
+  const lock = readFileSync(path.join(cwd, "package-lock.json"));
+  const sum = createHash("sha256").update(lock).digest("hex");
+  writeFileSync(path.join(cwd, INSTALLED_ON), `${major}\n${sum}\n`);
+  writeFileSync(path.join(cwd, SEAT_LOCK_STAMP), lock);
+}
+
+/** Node `major`'s latest release from nodejs.org into `dir`, checked against its SHASUMS256.txt. */
+function fetchNode(major, dir, runDir) {
+  const system = { linux: "linux", darwin: "darwin" }[process.platform];
+  const arch = { x64: "x64", arm64: "arm64" }[process.arch];
+  if (!system || !arch) {
+    throw new StepFailure(
+      "node",
+      `no Node ${major} to fetch for ${process.platform}-${process.arch}`,
+    );
+  }
+  const base = `https://nodejs.org/dist/latest-v${major}.x`;
+  const at = { step: "node", runDir, timeoutMs: 10 * 60_000 };
+  const sums = run("curl", ["-fsSL", "--max-time", "60", `${base}/SHASUMS256.txt`], at).stdout;
+  const entry = sums
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .find(([, name]) => name?.endsWith(`-${system}-${arch}.tar.xz`));
+  if (!entry) throw new StepFailure("node", `${base} lists no ${system}-${arch} archive`);
+  const [sum, name] = entry;
+  const scratch = `${dir}.${process.pid}`;
+  rmSync(scratch, { recursive: true, force: true });
+  mkdirSync(scratch, { recursive: true });
+  try {
+    const archive = path.join(scratch, name);
+    run("curl", ["-fsSL", "--max-time", "300", "-o", archive, `${base}/${name}`], at);
+    const got = createHash("sha256").update(readFileSync(archive)).digest("hex");
+    if (got !== sum) throw new StepFailure("node", `${name} reads sha256 ${got}, not ${sum}`);
+    run("tar", ["-xJf", archive, "-C", scratch], at);
+    rmSync(dir, { recursive: true, force: true });
+    renameSync(path.join(scratch, name.replace(/\.tar\.xz$/, "")), dir);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 // The heavy files of a run folder: the app's archives, the release, signing and checking.
@@ -1826,7 +2222,10 @@ export function checkoutCandidate({ runDir, cwd = BUILD } = {}) {
   git(["clean", "-q", "-f", "-d", "-x"], { runDir, cwd });
 }
 
-/** The build host's half of a run, `app` (the checks and the unsigned app) or `package`. */
+/**
+ * The build host's half of a run, `app` (the unsigned app, after the checks a lane's job names; the
+ * job's own run them on a px box first, checkOnSeat) or `package`.
+ */
 function hostPhase(phase, runName) {
   const runDir = path.join(RUNS, runName);
   const resultFile = path.join(runDir, `host-result-${phase}.json`);
@@ -1837,15 +2236,10 @@ function hostPhase(phase, runName) {
     const env = nodeEnv(job.nodeMajor, runDir);
     if (phase === "app") {
       log(`${runName}: checking and building ${job.version}`);
-      // A fold (formatPort) a run could not abort leaves its rebase, whose abort after the
-      // checkout would put back that run's commit.
+      // A rebase left in the clone would put its commit back at a later abort.
       if (rebaseInProgress()) run("git", ["rebase", "--abort"], { runDir, quiet: true });
       checkoutCandidate({ runDir });
       runSteps(PREPARE_STEPS, { runDir, env });
-      if (job.formatOnto) {
-        result.head = formatPort(job.formatOnto, { runDir, env });
-        git(["update-ref", PORT_REF, result.head], { runDir });
-      }
       if (job.checks) gate({ runDir, env, ...job.checks });
       buildApp({ version: job.version, owner: job.owner, runDir, env });
     } else if (phase === "package") {
@@ -2435,9 +2829,9 @@ function retireLaunchAgent() {
 /**
  * Build, verify and publish the checked-out tree as the fork's next release. A `handover` is
  * the last one: upstream's own tag, updating from upstream's releases, with no `checks` (its
- * own release workflow ran them). The checks and the build run on a build host, the signing
- * and notarizing here, the packing there again, and the release files come back here. A
- * `gateOnly` run ends after the build host's checks and unsigned build: the head ships the
+ * own release workflow ran them). The checks run on a px box (checkOnSeat), the build on a build
+ * host, the signing and notarizing here, the packing there again, and the release files come back
+ * here. A `gateOnly` run ends after the checks and the unsigned build: the head ships the
  * published app, so nothing is signed, notarized or published (decide, ALM-4638).
  */
 function release({
@@ -2463,16 +2857,19 @@ function release({
   // Every build ends at notarize, so a refused profile stops it before the build host.
   const refused = gateOnly ? null : notaryRefusal();
   if (refused) throw new NotaryRefused(refused);
+  const major = nodeMajor(ctx.latestTag, runDir);
+  if (checks || formatOnto) {
+    features = checkOnSeat({ runDir, checks, formatOnto, major, features });
+  }
   ctx.host = pickBuildHost(runDir);
   let what = "";
   if (gateOnly) what = ", the gate only";
   else if (handover) what = `, updating from ${owner}`;
   log(`  building ${ctx.version}${what} on ${ctx.host}`);
   const version = ctx.version;
-  const job = { version, owner, nodeMajor: nodeMajor(ctx.latestTag, runDir), checks, formatOnto };
+  const job = { version, owner, nodeMajor: major };
   prepareHost({ host: ctx.host, tag: ctx.latestTag, runDir, job });
-  const built = runHostPhase({ host: ctx.host, phase: "app", runDir, timeoutMs: 4 * 60 * 60_000 });
-  features = takeFormattedPort({ ctx, formatOnto, head: built.head, features, runDir });
+  runHostPhase({ host: ctx.host, phase: "app", runDir, timeoutMs: 4 * 60 * 60_000 });
   if (gateOnly) {
     log(`  checked and built ${ctx.version} unsigned; the app stays ${ctx.publishedVersion}`);
     return;
@@ -2480,10 +2877,7 @@ function release({
   if (RELEASE_PROGRAM.length) signThere({ version, owner, runDir });
   else signHere({ version, owner, runDir });
   // From here a busy build host keeps the signed app for the next run's package half.
-  const keptJob = { ...job, checks: null, formatOnto: null };
-  const keep = options.dryRun
-    ? null
-    : () => keepSigned({ ctx, runDir, job: keptJob, handover, features });
+  const keep = options.dryRun ? null : () => keepSigned({ ctx, runDir, job, handover, features });
   packAndPublish({ ctx, options, runDir, owner, handover, features, keep });
 }
 
@@ -2738,7 +3132,7 @@ function work({ ctx, options, plan, runDir }) {
   const checks = { specs: branchSpecs(ctx.latestTag, { runDir }), tag: ctx.latestTag };
   // A replay that leaves out a superseded commit makes a new app, whatever the head changed.
   const gateOnly = plan === "gate" && !rebasing;
-  // A port the rebase wrote is formatted on the build host before the gate (formatPort).
+  // A port the rebase wrote is formatted on the px box before the checks (checkOnSeat).
   const formatOnto = rebasing ? ctx.latestTag : null;
   release({ ctx, options, runDir, features, checks, gateOnly, formatOnto });
   return gateOnly ? "gated" : "published";
@@ -3177,6 +3571,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (mode === "--build-host") {
     // The build host's half, started over ssh by the signing Mac's run (runHostPhase).
     process.exitCode = hostPhase(rest[0], rest[1]);
+  } else if (mode === "--seat-gate") {
+    // The checks on a px box, started through lane-test-seat by the signing Mac's run (checkOnSeat).
+    process.exitCode = seatGate(rest[0], rest[1]);
   } else if (mode === "--edit-todo") {
     // git's sequence editor for a rebase that drops superseded commits (rebaseOnto).
     const drop = (process.env.PASEO_FORK_DROP ?? "").split(",").filter(Boolean);
