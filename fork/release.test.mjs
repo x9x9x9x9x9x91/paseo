@@ -13,7 +13,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   appChanges,
   branchSpecs,
@@ -1552,7 +1552,7 @@ function seatFixture(t, repo) {
   const gateSaw = path.join(scratch, "gate-saw");
   const signing = (...args) =>
     spawnSync("git", args, { cwd: path.join(signRoot, "build"), encoding: "utf8" }).stdout.trim();
-  const check = (run, mode = "") => {
+  const check = (run, mode = "", jobUrl = new URL("./release.mjs", import.meta.url).href) => {
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", SEAT_RUN], {
       encoding: "utf8",
       env: {
@@ -1560,7 +1560,7 @@ function seatFixture(t, repo) {
         PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`,
         PASEO_FORK_ROOT: signRoot,
         PASEO_FORK_SEAT: mode === "missing" ? `${seat}.gone` : seat,
-        JOB_URL: new URL("./release.mjs", import.meta.url).href,
+        JOB_URL: jobUrl,
         RUN: JSON.stringify({
           runDir,
           major: Number(process.versions.node.split(".")[0]),
@@ -1775,6 +1775,62 @@ test("no px box or a dropped link is busy; a box that broke before, during or on
     other.message,
     /the seat's copy holds tree [0-9a-f]+, not the candidate's [0-9a-f]+/,
   );
+});
+
+test("a candidate whose checks passed is not checked again; its port folds from the kept patch", (t) => {
+  const { repo, git, write, commit, out } = formatRepo(t);
+  seatScripts(write);
+  commit("upstream's scripts");
+  git("tag", "-f", "v0.11.4");
+  write(FIRST, "the fork's a,  as the agent left it\n");
+  commit("feat(app): the fork's a");
+  const candidate = out("rev-parse", "HEAD");
+  const { runDir, signing, check, build } = seatFixture(t, repo);
+  const run = { checks: { specs: [], tag: "v0.11.4" }, formatOnto: "v0.11.4" };
+  const first = check(run);
+  assert.deepEqual(first.features, ["feat(app): the fork's a"]);
+  const folded = signing("rev-parse", "HEAD^{tree}");
+  // The next hour's run starts from the same candidate, and every px box is full.
+  signing("checkout", "-q", "-f", "--detach", candidate);
+  const again = check(run, "busy");
+  assert.deepEqual(again.features, ["feat(app): the fork's a"]);
+  assert.equal(signing("rev-parse", "HEAD^{tree}"), folded);
+  assert.equal(signing("show", `HEAD:${FIRST}`), "the fork's a, formatted");
+  assert.match(
+    readFileSync(path.join(runDir, "..", "..", "job.log"), "utf8"),
+    /logs in runs\/2026-12-09T18-00-00 for this candidate; not run again/,
+  );
+  // A job script edited past the tree (a hand run from a worktree) checks anew.
+  const edited = mkdtempSync(path.join(os.tmpdir(), "fork-job-"));
+  t.after(() => rmSync(edited, { recursive: true, force: true }));
+  const job = readFileSync(new URL("./release.mjs", import.meta.url), "utf8");
+  writeFileSync(path.join(edited, "release.mjs"), `${job}\n// an edit not on the tree\n`);
+  writeFileSync(
+    path.join(edited, "sign-mac.cjs"),
+    readFileSync(new URL("./sign-mac.cjs", import.meta.url), "utf8"),
+  );
+  signing("checkout", "-q", "-f", "--detach", candidate);
+  const editedJob = check(run, "busy", pathToFileURL(path.join(edited, "release.mjs")).href);
+  assert.equal(editedJob.error, "HostAway");
+  // Another tree, or other checks on the same tree, are checked anew: the full seat says so.
+  signing("checkout", "-q", "-f", "--detach", candidate);
+  const otherSpecs = check(
+    { ...run, checks: { specs: ["e2e/browser/x.spec.ts"], tag: "v0.11.4" } },
+    "busy",
+  );
+  assert.equal(otherSpecs.error, "HostAway");
+  writeFileSync(path.join(build, FIRST), "the fork's a, changed\n");
+  spawnSync("git", ["-C", build, "commit", "-qam", "feat(app): a again", "--no-verify"], {
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "f",
+      GIT_AUTHOR_EMAIL: "f@x",
+      GIT_COMMITTER_NAME: "f",
+      GIT_COMMITTER_EMAIL: "f@x",
+    },
+  });
+  const otherTree = check(run, "busy");
+  assert.equal(otherTree.error, "HostAway");
 });
 
 test("the checks run on the seat's own Node when it is upstream's major, else on one fetched once", (t) => {
