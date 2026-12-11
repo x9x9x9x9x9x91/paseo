@@ -3536,12 +3536,12 @@ export function settleKept(candidate = null) {
  * wait does: nothing failed and nothing is counted, so launchd and Tim's Jobs page say failed only
  * for a run that failed (ALM-8000); a host away for long still speaks in the morning brief, as no
  * lastCheckAt is written. A dry run exits on its outcome, 1 with the host away, as it proved
- * nothing a hand run asks of it; a real one as `settle` gives.
+ * nothing a hand run asks of it; a real one as `settleRun` gives.
  */
-export function triedExit(tried, { dryRun, settle }) {
+export function triedExit(tried, { dryRun, settleRun }) {
   if (!tried) return dryRun ? 1 : 0;
   if (dryRun) return DONE.has(tried.outcome) ? 0 : 1;
-  return settle(tried);
+  return settleRun(tried);
 }
 
 /** One run past the lock: poll, decide, and do the work if there is any. */
@@ -3592,7 +3592,7 @@ function runOnce(options, state) {
   }
   return triedExit(tried, {
     dryRun: options.dryRun,
-    settle: ({ outcome, failure }) => settle({ outcome, error: failure, ctx, state, runDir }),
+    settleRun: ({ outcome, failure }) => settle({ outcome, error: failure, ctx, state, runDir }),
   });
 }
 
