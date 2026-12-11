@@ -38,6 +38,7 @@ import {
   hereName,
   holdForNotary,
   hostLine,
+  hostProbe,
   liveIsOpen,
   maxSeat,
   nextForkNumber,
@@ -773,6 +774,36 @@ test("the build runs on macbook1 by default under the job's own lock, then the p
     hostLine(hosts[1], [], ["true"]).includes(`${noWait} "$HOME"/.local/bin/ns-with-max-lock `),
   );
   assert.ok(hosts.every((host) => !/^(?:[^@]+@)?mini\d/.test(host)));
+});
+
+test("a build host must find Xcode's actool, and a Max seat its Max lock too, or it is passed over", () => {
+  // A Mac with only the command line tools cannot compile the app's Icon Composer icon, so it is
+  // passed over like one that does not answer, never a counted failure at build (ALM-8052).
+  const xcode = `'xcrun' '--find' 'actool' >/dev/null 2>&1`;
+  assert.equal(hostProbe("macbook1@macbook1"), xcode);
+  assert.equal(hostProbe("px1"), xcode);
+  for (const host of ["almatest@sincoder", "mini3"]) {
+    assert.equal(hostProbe(host), `${xcode} && 'test' '-x' '.local/bin/ns-with-max-lock'`);
+  }
+  const fake = (bin) =>
+    spawnSync("sh", ["-c", hostProbe("macbook1@macbook1")], {
+      env: { PATH: `${bin}:/usr/bin:/bin` },
+      encoding: "utf8",
+    });
+  const dir = mkdtempSync(path.join(os.tmpdir(), "fork-probe-"));
+  try {
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin);
+    // command line tools only: xcrun finds no actool
+    writeFileSync(path.join(bin, "xcrun"), "#!/bin/sh\necho 'unable to find utility' >&2\nexit 72\n", {
+      mode: 0o755,
+    });
+    assert.notEqual(fake(bin).status, 0);
+    writeFileSync(path.join(bin, "xcrun"), "#!/bin/sh\necho /x/actool\n");
+    assert.equal(fake(bin).status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a Max seat takes the run under its Max lock, the plain Mac's with no wait, any other host under the job's own", () => {

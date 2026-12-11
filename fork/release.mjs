@@ -156,6 +156,7 @@ export const TOOLS_PARTS = new Set([
   "branchSpecs",
   "checkScope",
   "ssh",
+  "hostProbe",
   "hostAnswers",
   "withHost",
   "pickBuildHost",
@@ -1499,9 +1500,21 @@ export function hostLine(host, env, command) {
   return `cd ${shellQuote(HOST_ROOT)} && exec env ${shellLine(words)} ${lock}${shellLine(command)}`;
 }
 
-/** Whether `host` answers over ssh, with its Max lock in place on a Max seat. */
+/**
+ * The line that tells a build host from one that cannot build: Xcode's actool, which the app's
+ * Icon Composer icon needs (electron-builder's `icon: assets/icon.icon`), so a Mac with only the
+ * command line tools is passed over like one that does not answer, never a counted failure at
+ * `build` (ALM-8052); on a Max seat its Max lock in place too.
+ */
+export function hostProbe(host) {
+  const xcode = shellLine(["xcrun", "--find", "actool"]);
+  const lock = maxSeat(host) ? ` && ${shellLine(["test", "-x", HOST_LOCK])}` : "";
+  return `${xcode} >/dev/null 2>&1${lock}`;
+}
+
+/** Whether `host` answers over ssh and can build there (hostProbe). */
 function hostAnswers(host, runDir) {
-  const probe = ssh(host, maxSeat(host) ? shellLine(["test", "-x", HOST_LOCK]) : "true", {
+  const probe = ssh(host, hostProbe(host), {
     step: "build-host",
     runDir,
     quiet: true,
@@ -1525,12 +1538,13 @@ function withHost(host, runDir, body) {
   }
 }
 
-/** The first build host that answers (a Max seat with its lock in place); HostAway when none does. */
+/** The first build host that answers and can build (hostProbe); HostAway when none does. */
 function pickBuildHost(runDir) {
   for (const host of BUILD_HOSTS) {
     const probe = hostAnswers(host, runDir);
     if (probe.status === 0) return host;
-    const why = maxSeat(host) ? "does not answer or has no Max lock" : "does not answer";
+    const lock = maxSeat(host) ? ", no Max lock" : "";
+    const why = `does not answer or has no Xcode actool${lock}`;
     log(`  build host ${host} ${why} (exit ${probe.status})`);
   }
   throw new HostAway(`no build host answered (${BUILD_HOSTS.join(", ")})`);
