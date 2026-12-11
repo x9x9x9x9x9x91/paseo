@@ -152,6 +152,7 @@ export const TOOLS_PARTS = new Set([
   "skipPattern",
   "gateSteps",
   "retriedPasses",
+  "browserShards",
   "gate",
   "branchSpecs",
   "checkScope",
@@ -1136,11 +1137,32 @@ export function skipPattern(names) {
  * its retry, for retriedPasses. A flake that fails both tries on the build Macs is left out by
  * name instead (UPSTREAM_FLAKES, skipPattern, ALM-6950), on upstream's `tag` it was measured on or
  * while the checkout's `blobs` keep its files as measured (flakesOn, ALM-7514, ALM-7538); with none
- * left out, no name is passed.
+ * left out, no name is passed. The app's tests run as upstream's runner splits them: the unit
+ * project, then the browser project in `shards` runs (browserShards), each its own Chromium page,
+ * since its runner shards only a call with no flags and one page for every browser file grows past
+ * what the box holds and drops the connection (ALM-8087); every run is an `app-unit` step, into the
+ * one app-unit.log.
  */
-export function gateSteps(specs, tag, flakes = UPSTREAM_FLAKES, blobs = {}) {
+export function gateSteps(specs, tag, flakes = UPSTREAM_FLAKES, blobs = {}, shards = 1) {
   const { skip: names } = flakesOn(tag, flakes, blobs);
   const skip = names.length > 0 ? [`--testNamePattern=${skipPattern(names)}`] : [];
+  const appTests = (project) => [
+    "app-unit",
+    "npm",
+    [
+      "run",
+      "test",
+      "--workspace=@getpaseo/app",
+      "--",
+      ...project,
+      "--retry=1",
+      "--reporter=verbose",
+      ...skip,
+    ],
+  ];
+  const browser = Array.from({ length: shards }, (_, index) =>
+    appTests(["--project", "browser", ...(shards > 1 ? [`--shard=${index + 1}/${shards}`] : [])]),
+  );
   const steps = [
     // The browser the app's tests and the specs need, which moves with upstream's Playwright.
     ["playwright", "npx", ["playwright", "install", "chromium"]],
@@ -1150,19 +1172,8 @@ export function gateSteps(specs, tag, flakes = UPSTREAM_FLAKES, blobs = {}) {
     ["build-server", "npm", ["run", "build:server"]],
     ["typecheck", "npm", ["run", "typecheck"]],
     ["app-deps", "npm", ["run", "build:app-deps"]],
-    [
-      "app-unit",
-      "npm",
-      [
-        "run",
-        "test",
-        "--workspace=@getpaseo/app",
-        "--",
-        "--retry=1",
-        "--reporter=verbose",
-        ...skip,
-      ],
-    ],
+    appTests(["--project", "unit"]),
+    ...browser,
     ["two-way-audio", "npm", ["run", "build", "--workspace=@getpaseo/expo-two-way-audio"]],
   ];
   // Without a spec named, the step would run every one of upstream's. None comes back only for
@@ -1203,13 +1214,26 @@ export function staleFlakesNote(tag, flakes = UPSTREAM_FLAKES, blobs = {}) {
   };
 }
 
+/**
+ * The runs upstream's app test runner (`runner`, packages/app/scripts/run-tests.mjs as it stands
+ * in the checkout, or null when it has none) splits the browser project into, its BROWSER_SHARDS,
+ * for gateSteps; 1 when it splits none (ALM-8087).
+ */
+export function browserShards(runner) {
+  const count = /^const BROWSER_SHARDS = (\d+);$/m.exec(runner ?? "");
+  return count ? Math.max(1, Number(count[1])) : 1;
+}
+
 /** The checks (gateSteps) on the candidate of upstream's `tag`. */
 function gate({ runDir, env, specs, tag }) {
   if (specs.length === 0) log("  e2e skipped: the branch does not change the app");
   const blobs = flakeBlobs(UPSTREAM_FLAKES, { runDir });
   const stale = staleFlakesNote(tag, UPSTREAM_FLAKES, blobs);
   if (stale.log) log(`  ${stale.log}`);
-  for (const step of gateSteps(specs, tag, UPSTREAM_FLAKES, blobs)) {
+  const runner = path.join(BUILD, APP_DIR, "scripts/run-tests.mjs");
+  const shards = browserShards(existsSync(runner) ? readFileSync(runner, "utf8") : null);
+  const steps = gateSteps(specs, tag, UPSTREAM_FLAKES, blobs, shards);
+  for (const [index, step] of steps.entries()) {
     try {
       runSteps([step], { runDir, env });
     } catch (error) {
@@ -1221,7 +1245,8 @@ function gate({ runDir, env, specs, tag }) {
         error.outside,
       );
     }
-    if (step[0] !== "app-unit") continue;
+    // The app's runs share app-unit.log, so its retried tests are named once, after the last.
+    if (step[0] !== "app-unit" || steps[index + 1]?.[0] === "app-unit") continue;
     for (const test of retriedPasses(readFileSync(path.join(runDir, "app-unit.log"), "utf8"))) {
       log(`  app-unit passed on its retry: ${test}`);
     }
