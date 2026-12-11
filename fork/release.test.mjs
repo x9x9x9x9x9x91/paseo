@@ -2953,6 +2953,39 @@ done({ resumed, after: kept() });
   assert.notEqual(away.sshCalls, "");
 });
 
+test("a kept app 6 hours old goes unasked, so a host away or busy holds the release no longer", (t) => {
+  const aged = (at) => `
+keep();
+const record = job.readKept();
+${at === undefined ? "delete record.at;" : `record.at = new Date(Date.now() - ${at}).toISOString();`}
+writeFileSync(path.join(root, "kept-signed.json"), JSON.stringify(record));
+const resumed = ended(() =>
+  job.resumeKept({ ctx: { ...ctx }, options: {}, runDir, kept: job.readKept() }),
+);
+done({ resumed, after: kept() });
+`;
+  const hour = 60 * 60_000;
+  // Kept 6 hours ago, or with no time to read: the kept app goes before its host is asked, so
+  // the run builds afresh on the first build host that answers.
+  for (const [at, since] of [
+    [6 * hour, "20\\d\\d-"],
+    [undefined, "an unknown time"],
+  ]) {
+    const gone = keptRun(t, aged(at));
+    assert.deepEqual(gone.resumed, { value: null });
+    assert.deepEqual(gone.after, GONE);
+    assert.equal(gone.sshCalls, "");
+    const why = `it waited on almatest@sincoder since ${since}.*; building afresh`;
+    assert.match(gone.log, new RegExp(`the kept signed 0\\.20\\.1-fork\\.1 goes, as ${why}`));
+  }
+  // Younger, its host away: it stays for the next hour.
+  const young = keptRun(t, aged(6 * hour - 10 * 60_000));
+  assert.equal(young.resumed.threw, "HostAway", JSON.stringify(young.resumed));
+  assert.equal(young.after.record.host, "almatest@sincoder");
+  assert.equal(young.after.zip, true);
+  assert.notEqual(young.sshCalls, "");
+});
+
 test("a keep that fails at a busy package half is logged, and the busy host still ends the run", (t) => {
   const pack = (lose) => `
 ${lose ? 'rmSync(path.join(runDir, "signed-app.zip"));' : ""}

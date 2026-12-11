@@ -362,6 +362,10 @@ const KEPT_RECORD = path.join(ROOT, "kept-signed.json");
 const CHECKED_RECORD = path.join(ROOT, "checked.json");
 // The signing Mac's ref on a kept app's commit, so no gc takes it before its package half.
 const KEPT_SIGNED_REF = "refs/fork/kept-signed";
+// How long a kept signed app waits for its build host (resumeKept): a busy spell or a closed lid
+// still packs it without a second signing, and a host gone for the night no longer holds the
+// release from the other build hosts past the brief's 12-hour warn (ALM-8118).
+const KEPT_MAX_AGE_MS = 6 * 60 * 60_000;
 const KEEP_RUNS = 20;
 
 const STABLE_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
@@ -3074,10 +3078,12 @@ export function keepSigned({ ctx, runDir, job, handover, features }) {
  * The run of a candidate an earlier run signed and kept (keepSigned): only the package half,
  * on the build host whose clone built the app, then the check and the publishing. Null, the
  * kept app dropped, when its version is no longer the next, its commit is gone, its host is no
- * longer one of BUILD_HOSTS (so a retired host strands no candidate, ALM-7536) or the host's
- * clone has moved on (StaleTree), so the run builds the candidate afresh; a host still away or
- * busy keeps it for the next hour. Any other end drops it, as a fresh build's run drops its
- * signed app.
+ * longer one of BUILD_HOSTS (so a retired host strands no candidate, ALM-7536), it was kept
+ * KEPT_MAX_AGE_MS ago or more, a record with no readable time counted so (so a host away or busy
+ * holds the release from the other build hosts only that long, ALM-8118), or the host's clone
+ * has moved on (StaleTree), so the run builds the candidate afresh on the first build host that
+ * answers; a host still away or busy keeps it for the next hour. Any other end drops it, as a
+ * fresh build's run drops its signed app.
  */
 export function resumeKept({ ctx, options, runDir, kept }) {
   const ours = (entry) => /-fork\.\d+$/.test(entry.tag);
@@ -3088,10 +3094,13 @@ export function resumeKept({ ctx, options, runDir, kept }) {
   const version = forkVersion(ctx.latestTag, nextForkNumber(ctx.latestTag, tags));
   const there = run("git", ["cat-file", "-e", `${kept.head}^{commit}`], { quiet: true });
   const listed = BUILD_HOSTS.includes(kept.host);
-  if (version !== kept.version || there.status !== 0 || !listed) {
+  // NaN for a record with no readable time, which fails the comparison and so counts as aged.
+  const fresh = Date.now() - Date.parse(kept.at) < KEPT_MAX_AGE_MS;
+  if (version !== kept.version || there.status !== 0 || !listed || !fresh) {
     let why = `the next release is ${version}`;
     if (there.status !== 0) why = `its commit ${kept.head} is gone`;
     else if (!listed) why = `${kept.host} is no longer a build host`;
+    else if (!fresh) why = `it waited on ${kept.host} since ${kept.at ?? "an unknown time"}`;
     log(`  the kept signed ${kept.version} goes, as ${why}; building afresh`);
     dropKept();
     return null;
