@@ -156,6 +156,7 @@ export const TOOLS_PARTS = new Set([
   "branchSpecs",
   "checkScope",
   "ssh",
+  "hostProbe",
   "hostAnswers",
   "withHost",
   "pickBuildHost",
@@ -262,15 +263,19 @@ const STATE_COPY =
 // The conflict agent talks to this Mac's model proxy: the signing Mac holds no login of its own.
 const PROXY_URL = process.env.PASEO_FORK_PROXY_URL ?? "http://127.0.0.1:8318";
 const AGENT_MODEL = "claude-opus-5-5";
-// The test Macs the build runs on, the first that answers: the plain Mac, in its
-// test account, as the fleet's split gives every repo that is not Night's or audio work (ALM-5418,
-// ALM-7023). Never mini1: it is the machine room, where nothing builds or tests (ALM-4328).
-export const BUILD_HOSTS = (process.env.PASEO_FORK_BUILD_HOSTS ?? "almatest@sincoder")
+// The test Macs the build runs on, the first that answers: macbook1, the test Mac with no Max seat
+// (ALM-7757), so a half takes no Night lock and waits on no Night run, which held the plain Mac's
+// lock for hours (ALM-8052); then the plain Mac, in its test account, while macbook1 is away
+// (ALM-5418, ALM-7023). Never mini1: it is the machine room, where nothing builds or tests (ALM-4328).
+export const BUILD_HOSTS = (
+  process.env.PASEO_FORK_BUILD_HOSTS ?? "macbook1@macbook1 almatest@sincoder"
+)
   .split(/[\s,]+/)
   .filter(Boolean);
 // Night's Max seats, the plain Mac among them (Night's fourth since NIGHT-1926). A build host that is
 // one takes each half under its Max lock (Night's ns-with-max-lock), so a Night Max leg never runs
-// beside a build; any other host takes only the job's own lock (HOST_ONE).
+// beside a build; any other host takes only the job's own lock (HOST_ONE). macbook1 joins here
+// when Night makes it a Max seat (NIGHT-2543).
 export const MAX_SEATS = new Set(["mini2", "mini3", "mini4", "sincoder"]);
 // The Max seats whose lock a half takes without waiting: the plain Mac, whose CI a wait in the Max
 // line (its quiet wait, its place in line, the static-run drain) would hold off (ALM-7023). There a
@@ -1495,9 +1500,21 @@ export function hostLine(host, env, command) {
   return `cd ${shellQuote(HOST_ROOT)} && exec env ${shellLine(words)} ${lock}${shellLine(command)}`;
 }
 
-/** Whether `host` answers over ssh, with its Max lock in place on a Max seat. */
+/**
+ * The line that tells a build host from one that cannot build: Xcode's actool, which the app's
+ * Icon Composer icon needs (electron-builder's `icon: assets/icon.icon`), so a Mac with only the
+ * command line tools is passed over like one that does not answer, never a counted failure at
+ * `build` (ALM-8052); on a Max seat its Max lock in place too.
+ */
+export function hostProbe(host) {
+  const xcode = shellLine(["xcrun", "--find", "actool"]);
+  const lock = maxSeat(host) ? ` && ${shellLine(["test", "-x", HOST_LOCK])}` : "";
+  return `${xcode} >/dev/null 2>&1${lock}`;
+}
+
+/** Whether `host` answers over ssh and can build there (hostProbe). */
 function hostAnswers(host, runDir) {
-  const probe = ssh(host, maxSeat(host) ? shellLine(["test", "-x", HOST_LOCK]) : "true", {
+  const probe = ssh(host, hostProbe(host), {
     step: "build-host",
     runDir,
     quiet: true,
@@ -1521,12 +1538,13 @@ function withHost(host, runDir, body) {
   }
 }
 
-/** The first build host that answers (a Max seat with its lock in place); HostAway when none does. */
+/** The first build host that answers and can build (hostProbe); HostAway when none does. */
 function pickBuildHost(runDir) {
   for (const host of BUILD_HOSTS) {
     const probe = hostAnswers(host, runDir);
     if (probe.status === 0) return host;
-    const why = maxSeat(host) ? "does not answer or has no Max lock" : "does not answer";
+    const lock = maxSeat(host) ? ", no Max lock" : "";
+    const why = `does not answer or has no Xcode actool${lock}`;
     log(`  build host ${host} ${why} (exit ${probe.status})`);
   }
   throw new HostAway(`no build host answered (${BUILD_HOSTS.join(", ")})`);
