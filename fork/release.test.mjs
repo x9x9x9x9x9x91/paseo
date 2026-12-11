@@ -35,7 +35,6 @@ import {
   featureSubjects,
   forkOnlySubjects,
   forkVersion,
-  gateStep,
   gateSteps,
   HERE,
   hereName,
@@ -2184,7 +2183,7 @@ test("an app-unit run that lost its browser page and nothing else runs once more
   assert.equal(twice.tried, 2);
   assert.match(
     twice.out,
-    /FAILED StepFailure app-unit: .*its second run: the first lost its browser page/,
+    /FAILED StepFailure app-unit: [\s\S]*its second run: the first lost its browser page/,
   );
 
   // A failed test beside the drop fails at once, as does another step's drop.
