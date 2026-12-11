@@ -3079,11 +3079,12 @@ export function keepSigned({ ctx, runDir, job, handover, features }) {
  * on the build host whose clone built the app, then the check and the publishing. Null, the
  * kept app dropped, when its version is no longer the next, its commit is gone, its host is no
  * longer one of BUILD_HOSTS (so a retired host strands no candidate, ALM-7536), it was kept
- * KEPT_MAX_AGE_MS ago or more, a record with no readable time counted so (so a host away or busy
- * holds the release from the other build hosts only that long, ALM-8118), or the host's clone
- * has moved on (StaleTree), so the run builds the candidate afresh on the first build host that
- * answers; a host still away or busy keeps it for the next hour. Any other end drops it, as a
- * fresh build's run drops its signed app.
+ * KEPT_MAX_AGE_MS ago or more (a record with no readable time counted so) and another build host
+ * answers (so a host away or busy holds the release from the other build hosts only that long,
+ * and an app no other host could take is not signed again for nothing, ALM-8118), or the host's
+ * clone has moved on (StaleTree), so the run builds the candidate afresh on the first build host
+ * that answers; a host still away or busy keeps it for the next hour. Any other end drops it, as
+ * a fresh build's run drops its signed app.
  */
 export function resumeKept({ ctx, options, runDir, kept }) {
   const ours = (entry) => /-fork\.\d+$/.test(entry.tag);
@@ -3094,16 +3095,27 @@ export function resumeKept({ ctx, options, runDir, kept }) {
   const version = forkVersion(ctx.latestTag, nextForkNumber(ctx.latestTag, tags));
   const there = run("git", ["cat-file", "-e", `${kept.head}^{commit}`], { quiet: true });
   const listed = BUILD_HOSTS.includes(kept.host);
+  const stale = version !== kept.version || there.status !== 0 || !listed;
   // NaN for a record with no readable time, which fails the comparison and so counts as aged.
-  const fresh = Date.now() - Date.parse(kept.at) < KEPT_MAX_AGE_MS;
-  if (version !== kept.version || there.status !== 0 || !listed || !fresh) {
+  const aged = !stale && !(Date.now() - Date.parse(kept.at) < KEPT_MAX_AGE_MS);
+  const since = kept.at ?? "an unknown time";
+  // An aged app goes only for another build host that answers: with none, it would be signed
+  // again for nothing.
+  const taker = aged
+    ? BUILD_HOSTS.find((host) => host !== kept.host && hostAnswers(host, runDir).status === 0)
+    : undefined;
+  if (stale || taker) {
     let why = `the next release is ${version}`;
     if (there.status !== 0) why = `its commit ${kept.head} is gone`;
     else if (!listed) why = `${kept.host} is no longer a build host`;
-    else if (!fresh) why = `it waited on ${kept.host} since ${kept.at ?? "an unknown time"}`;
+    else if (taker) why = `it waited on ${kept.host} since ${since} and ${taker} answers`;
     log(`  the kept signed ${kept.version} goes, as ${why}; building afresh`);
     dropKept();
     return null;
+  }
+  if (aged) {
+    const none = "no other build host answers";
+    log(`  the kept signed ${version} waits on ${kept.host} since ${since}: ${none}`);
   }
   if (hostAnswers(kept.host, runDir).status !== 0) {
     throw new HostAway(`${kept.host}, whose clone built the kept ${version}, does not answer`);
