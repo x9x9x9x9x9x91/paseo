@@ -743,7 +743,7 @@ test("the release program's sign gets the zip on stdin, its answer kept, its bus
   assert.match(unsigned.message, /: substrate-release: the signing of Paseo\.app failed$/);
 });
 
-test("the build runs on the plain Mac by default, a Max seat whose lock it takes with no wait, never a mini", () => {
+test("the build runs on macbook1 by default under the job's own lock, then the plain Mac with no wait, never a mini", () => {
   const env = { ...process.env };
   delete env.PASEO_FORK_BUILD_HOSTS;
   const url = new URL("./release.mjs", import.meta.url).href;
@@ -758,15 +758,17 @@ test("the build runs on the plain Mac by default, a Max seat whose lock it takes
   );
   assert.equal(read.status, 0, read.stderr);
   const hosts = JSON.parse(read.stdout);
-  assert.deepEqual(hosts, ["almatest@sincoder"]);
-  assert.ok(hosts.every((host) => maxSeat(host)));
-  for (const host of hosts) {
-    const noWait = shellLine(["NS_MAX_LOCK_QUIET=0", "NSR_LOCK_WAIT_S=0", "NSR_POLL_S=1"]);
-    assert.ok(
-      hostLine(host, [], ["true"]).includes(`${noWait} "$HOME"/.local/bin/ns-with-max-lock `),
-      host,
-    );
-  }
+  assert.deepEqual(hosts, ["macbook1@macbook1", "almatest@sincoder"]);
+  // macbook1 holds no Night lock, so a Night run holding a Max lock never turns its half away (ALM-8052).
+  assert.ok(!maxSeat(hosts[0]));
+  assert.ok(
+    hostLine(hosts[0], [], ["true"]).includes(` ${shellLine(["/usr/bin/lockf", "-t", "0", "release.lock"])} `),
+  );
+  assert.ok(!hostLine(hosts[0], [], ["true"]).includes("ns-with-max-lock"));
+  assert.ok(maxSeat(hosts[1]));
+  const noWait = shellLine(["NS_MAX_LOCK_QUIET=0", "NSR_LOCK_WAIT_S=0", "NSR_POLL_S=1"]);
+  assert.ok(hostLine(hosts[1], [], ["true"]).includes(`${noWait} "$HOME"/.local/bin/ns-with-max-lock `));
+  assert.ok(hosts.every((host) => !/^(?:[^@]+@)?mini\d/.test(host)));
 });
 
 test("a Max seat takes the run under its Max lock, the plain Mac's with no wait, any other host under the job's own", () => {
