@@ -49,18 +49,20 @@ const UPSTREAM_TRAILER = "Upstream";
 // The rebase onto the first stable release that carries pull N drops the commit, and Tim is told
 // once, with the commit message's own words on what takes its place.
 const SUPERSEDED_TRAILER = "Superseded-by";
-// A fork release changes the app, the build config and the packaged-app smoke's deadline only.
-// The daemon, the CLI and every other package stay upstream's source of the same tag, lockfile
-// included.
+// A fork release changes the app, the build config, the packaged-app smoke's deadline and
+// paseo.json only. The daemon, the CLI and every other package stay upstream's source of the same
+// tag, lockfile included. paseo.json's worktree setup is empty, as a fork lane's Paseo worktree is
+// made on the agents' host, which installs and builds nothing (ALM-7835).
 const ALLOWED_PATHS = [
   /^packages\/app\//,
   /^packages\/desktop\/electron-builder\.yml$/,
   /^packages\/desktop\/e2e\/packaged-app-smoke\.js$/,
   /^fork\//,
+  /^paseo\.json$/,
 ];
-// The release job's own files, none of the app: a head that changes only these since the
-// published release ships that same app, so it runs the gate only (onlyToolsChanged, ALM-4638).
-// sign-mac.cjs signs the app, so it is not one of them.
+// The release job's own files and paseo.json, none of the app: a head that changes only these
+// since the published release ships that same app, so it runs the gate only (onlyToolsChanged,
+// ALM-4638). sign-mac.cjs signs the app, so it is not one of them.
 const JOB_FILE = "fork/release.mjs";
 const TOOLS_FILES = new Set([
   "fork/README.md",
@@ -68,6 +70,7 @@ const TOOLS_FILES = new Set([
   "fork/release.test.mjs",
   "fork/install.sh",
   "fork/com.alma.paseo-fork-release.plist",
+  "paseo.json",
 ]);
 // The parts of release.mjs that are the job's own: deciding, polling, rebasing, the gate's
 // checks, the build host's plumbing, state and notices. Every other part (the version, Node, the
