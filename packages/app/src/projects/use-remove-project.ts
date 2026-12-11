@@ -4,6 +4,7 @@ import type { TFunction } from "i18next";
 import { useToast } from "@/contexts/toast-context";
 import {
   getCurrentProjectRemoveReadiness,
+  getProjectRemoveBlockedToastKey,
   removeProjectFromHosts,
   type ProjectRemoveBlockedHost,
   type ProjectRemoveTarget,
@@ -327,12 +328,8 @@ async function runProjectRemovalFlow(input: {
 
   setRemoving(true);
   const readiness = getCurrentProjectRemoveReadiness({ hosts });
-  if (readiness.kind === "host_disconnected") {
-    showError(t("sidebar.project.toasts.hostDisconnected"));
-    return "failed";
-  }
-  if (readiness.kind === "needs_host_update") {
-    showError(t("sidebar.project.toasts.updateHostToRemove"));
+  if (readiness.kind !== "ready") {
+    showError(t(getProjectRemoveBlockedToastKey(readiness)));
     return "failed";
   }
 
