@@ -109,8 +109,9 @@ describe("sidebar native scroll gesture exclusivity", () => {
 
     const workspaceList = parseTsx("../sidebar-workspace-list.tsx");
     const workspaceDraggableLists = collectJsxOpeningElements(workspaceList, "DraggableList");
-    // Workspace list inside a project, project list, and pinned chats list.
-    expect(workspaceDraggableLists).toHaveLength(3);
+    // Workspace list inside a project, project list, pinned chats list, and a folder's
+    // project list (the fork's sidebar folders).
+    expect(workspaceDraggableLists).toHaveLength(4);
     for (const list of workspaceDraggableLists) {
       expect(getJsxAttributeExpression(workspaceList, list, "simultaneousGestureRef")).toBe(
         "parentGestureRef",
