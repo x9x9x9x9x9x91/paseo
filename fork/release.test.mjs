@@ -795,9 +795,13 @@ test("a build host must find Xcode's actool, and a Max seat its Max lock too, or
     const bin = path.join(dir, "bin");
     mkdirSync(bin);
     // command line tools only: xcrun finds no actool
-    writeFileSync(path.join(bin, "xcrun"), "#!/bin/sh\necho 'unable to find utility' >&2\nexit 72\n", {
-      mode: 0o755,
-    });
+    writeFileSync(
+      path.join(bin, "xcrun"),
+      "#!/bin/sh\necho 'unable to find utility' >&2\nexit 72\n",
+      {
+        mode: 0o755,
+      },
+    );
     assert.notEqual(fake(bin).status, 0);
     writeFileSync(path.join(bin, "xcrun"), "#!/bin/sh\necho /x/actool\n");
     assert.equal(fake(bin).status, 0);
