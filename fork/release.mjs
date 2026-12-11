@@ -1141,11 +1141,11 @@ export function skipPattern(names) {
  * its retry, for retriedPasses. A flake that fails both tries on the build Macs is left out by
  * name instead (UPSTREAM_FLAKES, skipPattern, ALM-6950), on upstream's `tag` it was measured on or
  * while the checkout's `blobs` keep its files as measured (flakesOn, ALM-7514, ALM-7538); with none
- * left out, no name is passed. The app's tests run as upstream's runner splits them: the unit
- * project, then the browser project in `shards` runs (browserShards), each its own Chromium page,
- * since its runner shards only a call with no flags and one page for every browser file grows past
- * what the box holds and drops the connection (ALM-8087); every run is an `app-unit` step, into the
- * one app-unit.log.
+ * left out, no name is passed. The app's tests run as the unit project, then the browser project
+ * in `shards` runs (browserShards), each its own Chromium page, since upstream's runner shards only
+ * a call with no flags and a page's renderer that runs too many browser files crashes on a busy box
+ * and drops the connection (ALM-8087, ALM-8107); every run is an `app-unit` step, into the one
+ * app-unit.log.
  */
 export function gateSteps(specs, tag, flakes = UPSTREAM_FLAKES, blobs = {}, shards = 1) {
   const { skip: names } = flakesOn(tag, flakes, blobs);
@@ -1219,13 +1219,14 @@ export function staleFlakesNote(tag, flakes = UPSTREAM_FLAKES, blobs = {}) {
 }
 
 /**
- * The runs upstream's app test runner (`runner`, packages/app/scripts/run-tests.mjs as it stands
- * in the checkout, or null when it has none) splits the browser project into, its BROWSER_SHARDS,
- * for gateSteps; 1 when it splits none (ALM-8087).
+ * The runs gateSteps splits the app's browser project into: twice the BROWSER_SHARDS of upstream's
+ * test runner (`runner`, packages/app/scripts/run-tests.mjs as it stands in the checkout, or null
+ * when it has none), as a page with upstream's share of the files still loses its renderer on a
+ * busy px box and half of it does not; 1 when the runner splits none (ALM-8087, ALM-8107).
  */
 export function browserShards(runner) {
   const count = /^const BROWSER_SHARDS = (\d+);$/m.exec(runner ?? "");
-  return count ? Math.max(1, Number(count[1])) : 1;
+  return count ? 2 * Math.max(1, Number(count[1])) : 1;
 }
 
 /** The checks (gateSteps) on the candidate of upstream's `tag`. */

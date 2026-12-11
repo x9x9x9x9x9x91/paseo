@@ -2055,7 +2055,7 @@ test("the app's unit tests try a failed test once more, and the e2e step runs on
   assert.equal(byStep([]).e2e, undefined);
 });
 
-test("the app's browser tests run in upstream's shards, each its own Chromium page, the unit tests first", () => {
+test("the app's browser tests run in browserShards' shards, each its own Chromium page, the unit tests first", () => {
   const steps = gateSteps([], "v0.20.0", [], {}, 3);
   const names = steps.map(([step]) => step);
   const first = names.indexOf("app-unit");
@@ -2082,15 +2082,16 @@ test("the app's browser tests run in upstream's shards, each its own Chromium pa
   );
 });
 
-test("the browser shard count is upstream's runner's, one when it splits none", () => {
+test("the browser shard count is twice upstream's runner's, one when it splits none", () => {
   const runner = [
     'const vitestEntry = join(dirname(require.resolve("vitest/package.json")), "vitest.mjs");',
     "const BROWSER_SHARDS = 3;",
     "const CI_BROWSER_CONCURRENCY = 2;",
   ].join("\n");
-  assert.equal(browserShards(runner), 3);
-  assert.equal(browserShards(runner.replace("= 3;", "= 4;")), 4);
-  assert.equal(browserShards(runner.replace("= 3;", "= 0;")), 1);
+  // Half of upstream's share of the files per Chromium page (ALM-8107).
+  assert.equal(browserShards(runner), 6);
+  assert.equal(browserShards(runner.replace("= 3;", "= 4;")), 8);
+  assert.equal(browserShards(runner.replace("= 3;", "= 0;")), 2);
   assert.equal(browserShards("const CI_BROWSER_CONCURRENCY = 2;"), 1);
   // A tag with no runner (its test script is vitest run alone).
   assert.equal(browserShards(null), 1);
