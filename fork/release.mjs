@@ -22,6 +22,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -153,6 +154,8 @@ export const TOOLS_PARTS = new Set([
   "gateSteps",
   "retriedPasses",
   "browserShards",
+  "browserDropped",
+  "gateStep",
   "gate",
   "branchSpecs",
   "checkScope",
@@ -1145,7 +1148,7 @@ export function skipPattern(names) {
  * in `shards` runs (browserShards), each its own Chromium page, since upstream's runner shards only
  * a call with no flags and a page's renderer that runs too many browser files crashes on a busy box
  * and drops the connection (ALM-8087, ALM-8107); every run is an `app-unit` step, into the one
- * app-unit.log.
+ * app-unit.log. A run that loses its page all the same runs once more (gateStep).
  */
 export function gateSteps(specs, tag, flakes = UPSTREAM_FLAKES, blobs = {}, shards = 1) {
   const { skip: names } = flakesOn(tag, flakes, blobs);
@@ -1229,6 +1232,51 @@ export function browserShards(runner) {
   return count ? 2 * Math.max(1, Number(count[1])) : 1;
 }
 
+/**
+ * Whether an app-unit run's output (`stepLog`, that run's part of app-unit.log) says vitest lost
+ * its Chromium page and nothing else: each of its unhandled errors is vitest's `Browser connection
+ * was closed`, and its summary counts no failed test file or test (ALM-8107).
+ */
+export function browserDropped(stepLog) {
+  const text = stripVTControlCharacters(stepLog);
+  const drops = text.match(/Browser connection was closed while running tests/g)?.length ?? 0;
+  const errors = text.match(/ Unhandled Error ⎯/g)?.length ?? 0;
+  const failed = /^\s*(?:Test Files|Tests)\s.*\b\d+ failed\b/m.test(text);
+  return drops > 0 && drops === errors && !failed;
+}
+
+/**
+ * One gate step. An app-unit run that lost its Chromium page and nothing else (browserDropped)
+ * runs once more, named in the job's log as a test that passed on its retry is, as a page's
+ * renderer can still crash on a busy px box with every test green (ALM-8107); a second drop, or a
+ * failed test beside the drop, fails the step.
+ */
+export function gateStep(step, { runDir, env }) {
+  const logFile = path.join(runDir, `${step[0]}.log`);
+  const from = existsSync(logFile) ? statSync(logFile).size : 0;
+  try {
+    runSteps([step], { runDir, env });
+    return;
+  } catch (error) {
+    if (step[0] !== "app-unit" || !(error instanceof StepFailure)) throw error;
+    if (!browserDropped(readFileSync(logFile).subarray(from).toString("utf8"))) throw error;
+  }
+  const flags = step[2].slice(step[2].indexOf("--") + 1);
+  const project = flags.filter(
+    (arg, index) => /^--(project|shard)/.test(arg) || flags[index - 1] === "--project",
+  );
+  const which = project.length > 0 ? project.join(" ") : "every project";
+  log(`  app-unit (${which}) lost its browser page with no test failed; running it once more`);
+  try {
+    runSteps([step], { runDir, env });
+  } catch (error) {
+    if (!(error instanceof StepFailure)) throw error;
+    const again = `${error.message} (its second run: the first lost its browser page with no test failed)`;
+    throw new StepFailure(error.step, again, error.logFile, error.outside);
+  }
+  log(`  app-unit passed on its retry: ${which}, after the first run lost its browser page`);
+}
+
 /** The checks (gateSteps) on the candidate of upstream's `tag`. */
 function gate({ runDir, env, specs, tag }) {
   if (specs.length === 0) log("  e2e skipped: the branch does not change the app");
@@ -1240,7 +1288,7 @@ function gate({ runDir, env, specs, tag }) {
   const steps = gateSteps(specs, tag, UPSTREAM_FLAKES, blobs, shards);
   for (const [index, step] of steps.entries()) {
     try {
-      runSteps([step], { runDir, env });
+      gateStep(step, { runDir, env });
     } catch (error) {
       if (step[0] !== "app-unit" || !stale.failure || !(error instanceof StepFailure)) throw error;
       throw new StepFailure(
@@ -1252,7 +1300,9 @@ function gate({ runDir, env, specs, tag }) {
     }
     // The app's runs share app-unit.log, so its retried tests are named once, after the last.
     if (step[0] !== "app-unit" || steps[index + 1]?.[0] === "app-unit") continue;
-    for (const test of retriedPasses(readFileSync(path.join(runDir, "app-unit.log"), "utf8"))) {
+    // A run gateStep ran again names its retried tests in both tries' output.
+    const logged = readFileSync(path.join(runDir, "app-unit.log"), "utf8");
+    for (const test of new Set(retriedPasses(logged))) {
       log(`  app-unit passed on its retry: ${test}`);
     }
   }

@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   appChanges,
   branchSpecs,
+  browserDropped,
   browserShards,
   buildArgs,
   checkoutCandidate,
@@ -34,6 +35,7 @@ import {
   featureSubjects,
   forkOnlySubjects,
   forkVersion,
+  gateStep,
   gateSteps,
   HERE,
   hereName,
@@ -2095,6 +2097,104 @@ test("the browser shard count is twice upstream's runner's, one when it splits n
   assert.equal(browserShards("const CI_BROWSER_CONCURRENCY = 2;"), 1);
   // A tag with no runner (its test script is vitest run alone).
   assert.equal(browserShards(null), 1);
+});
+
+// What vitest prints when its Chromium page goes mid-run, as app-unit.log held it on px2 (ALM-8107).
+const BROWSER_DROP = [
+  " \u001b[32m✓\u001b[39m  browser (chromium)  src/a.browser.test.tsx > a > renders 18ms",
+  "⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯",
+  "⎯⎯⎯⎯⎯⎯ Unhandled Error ⎯⎯⎯⎯⎯⎯⎯",
+  "Error: Failed to run the test /tree/packages/app/src/b.browser.test.tsx.",
+  "Caused by: Error: [vitest] Browser connection was closed while running tests. Was the page closed unexpectedly?",
+  'Caused by: Error: [birpc] rpc is closed, cannot call "createTesters"',
+  " Test Files  \u001b[32m35 passed\u001b[39m (44)",
+  "      Tests  \u001b[32m241 passed\u001b[39m (241)",
+  "     Errors  \u001b[31m1 error\u001b[39m",
+].join("\n");
+
+test("an app-unit run that lost its browser page and nothing else is a drop", () => {
+  assert.equal(browserDropped(BROWSER_DROP), true);
+  // A failed test beside the drop is the test's failure.
+  const failed = BROWSER_DROP.replace("Test Files  ", "Test Files  1 failed | ").replace(
+    "Tests  ",
+    "Tests  2 failed | ",
+  );
+  assert.equal(browserDropped(failed), false);
+  // Another unhandled error beside the drop is no drop either.
+  const other = `${BROWSER_DROP}\n⎯⎯⎯⎯⎯⎯ Unhandled Error ⎯⎯⎯⎯⎯⎯⎯\nTypeError: x is undefined`;
+  assert.equal(browserDropped(other), false);
+  assert.equal(browserDropped(" Test Files  44 passed (44)\nexit=0\n"), false);
+  assert.equal(browserDropped(""), false);
+});
+
+// One gate step in a child process whose job folder (PASEO_FORK_ROOT) is the test's own; the
+// step is TRY, a node script that prints vitest's drop on every try `drops` names (1-based) and
+// passes on any other, with a failed test beside its drop when `failed` is set.
+const GATE_STEP = `
+const { gateStep } = await import(process.env.JOB_URL);
+const { runDir, step } = JSON.parse(process.env.RUN);
+try {
+  gateStep(step, { runDir, env: {} });
+  process.stdout.write("\\nPASSED\\n");
+} catch (error) {
+  process.stdout.write("\\nFAILED " + error.constructor.name + " " + error.step + ": " + error.message + "\\n");
+}
+`;
+const TRY = `
+const { appendFileSync, readFileSync } = require("node:fs");
+const { tries, drops, failed, drop } = JSON.parse(process.env.TRY);
+appendFileSync(tries, "x");
+const n = readFileSync(tries, "utf8").length;
+if (!drops.includes(n)) { console.log(" Test Files  44 passed (44)"); process.exit(0); }
+console.log(failed ? drop.replace("Tests  ", "Tests  1 failed | ") : drop);
+process.exit(1);
+`;
+
+function runGateStep(t, { drops, failed = false, name = "app-unit" }) {
+  const root = mkdtempSync(path.join(os.tmpdir(), "fork-root-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runDir = path.join(root, "runs", "r");
+  mkdirSync(path.join(root, "build"), { recursive: true });
+  mkdirSync(runDir, { recursive: true });
+  const tries = path.join(root, "tries");
+  const args = ["-e", TRY, "--", "--project", "browser", "--shard=3/6", "--retry=1"];
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", GATE_STEP], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PASEO_FORK_ROOT: root,
+      JOB_URL: new URL("./release.mjs", import.meta.url).href,
+      RUN: JSON.stringify({ runDir, step: [name, process.execPath, args] }),
+      TRY: JSON.stringify({ tries, drops, failed, drop: BROWSER_DROP }),
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const tried = existsSync(tries) ? readFileSync(tries, "utf8").length : 0;
+  return { out: result.stdout, tried };
+}
+
+test("an app-unit run that lost its browser page and nothing else runs once more", (t) => {
+  const once = runGateStep(t, { drops: [1] });
+  assert.equal(once.tried, 2);
+  assert.match(once.out, /\nPASSED\n$/);
+  assert.match(once.out, /app-unit passed on its retry: --project browser --shard=3\/6, after/);
+
+  // A second drop fails the step, saying it was the second run.
+  const twice = runGateStep(t, { drops: [1, 2] });
+  assert.equal(twice.tried, 2);
+  assert.match(
+    twice.out,
+    /FAILED StepFailure app-unit: .*its second run: the first lost its browser page/,
+  );
+
+  // A failed test beside the drop fails at once, as does another step's drop.
+  const failed = runGateStep(t, { drops: [1], failed: true });
+  assert.equal(failed.tried, 1);
+  assert.match(failed.out, /FAILED StepFailure app-unit: /);
+  assert.doesNotMatch(failed.out, /second run/);
+  const other = runGateStep(t, { drops: [1], name: "e2e" });
+  assert.equal(other.tried, 1);
+  assert.match(other.out, /FAILED StepFailure e2e: /);
 });
 
 test("the app-unit step leaves out only the upstream flakes it names", () => {
