@@ -225,6 +225,7 @@ export const TOOLS_PARTS = new Set([
   "flushPendingNotices",
   "noticeClosedPulls",
   "tryWork",
+  "triedExit",
   "settleKept",
   "logPlan",
   "runOnce",
@@ -3530,6 +3531,18 @@ export function settleKept(candidate = null) {
   return null;
 }
 
+/**
+ * A run's exit from what tryWork gave. A build host busy or away (null) exits 0, as the Live-open
+ * wait does: nothing failed and nothing is counted, so launchd and Tim's Jobs page say failed only
+ * for a run that failed (ALM-8000); a host away for long still speaks in the morning brief, as no
+ * lastCheckAt is written. A dry run exits on its outcome, a real one as `settle` gives.
+ */
+export function triedExit(tried, { dryRun, settle }) {
+  if (!tried) return 0;
+  if (dryRun) return DONE.has(tried.outcome) ? 0 : 1;
+  return settle(tried);
+}
+
 /** One run past the lock: poll, decide, and do the work if there is any. */
 function runOnce(options, state) {
   if (!existsSync(path.join(BUILD, ".git"))) {
@@ -3572,13 +3585,14 @@ function runOnce(options, state) {
   const tried = tryWork({ ctx, options, plan, runDir });
   // Once more, now a dry run has its release files: the older dry run's go (ALM-5078).
   pruneRuns();
-  if (!tried) return 1;
-  const { outcome, failure } = tried;
-  if (options.dryRun) {
+  if (tried && options.dryRun) {
+    const { outcome, failure } = tried;
     log(`dry run: ${outcome}${failure ? ` at ${failure.step}: ${failure.message}` : ""}`);
-    return DONE.has(outcome) ? 0 : 1;
   }
-  return settle({ outcome, error: failure, ctx, state, runDir });
+  return triedExit(tried, {
+    dryRun: options.dryRun,
+    settle: ({ outcome, failure }) => settle({ outcome, error: failure, ctx, state, runDir }),
+  });
 }
 
 function main() {
