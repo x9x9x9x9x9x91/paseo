@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   appChanges,
   branchSpecs,
+  browserShards,
   buildArgs,
   checkoutCandidate,
   checkScope,
@@ -2025,19 +2026,18 @@ test("the build hands electron-builder the signing hook and the ad-hoc identity"
 test("the app's unit tests try a failed test once more, and the e2e step runs only the branch's specs", () => {
   const byStep = (specs, tag = "v0.20.1", flakes = undefined) =>
     Object.fromEntries(gateSteps(specs, tag, flakes).map(([step, ...rest]) => [step, rest]));
-  const withSpecs = byStep(["e2e/browser/a.spec.ts"]);
-  assert.deepEqual(withSpecs["app-unit"], [
+  const appUnits = (steps) =>
+    steps.filter(([step]) => step === "app-unit").map(([, ...rest]) => rest);
+  const tests = (project, rest) => [
     "npm",
-    [
-      "run",
-      "test",
-      "--workspace=@getpaseo/app",
-      "--",
-      "--retry=1",
-      "--reporter=verbose",
-      `--testNamePattern=${skipPattern(flakesOn("v0.20.1").skip)}`,
-    ],
+    ["run", "test", "--workspace=@getpaseo/app", "--", ...project, "--retry=1", ...rest],
+  ];
+  const skip = `--testNamePattern=${skipPattern(flakesOn("v0.20.1").skip)}`;
+  assert.deepEqual(appUnits(gateSteps(["e2e/browser/a.spec.ts"], "v0.20.1")), [
+    tests(["--project", "unit"], ["--reporter=verbose", skip]),
+    tests(["--project", "browser"], ["--reporter=verbose", skip]),
   ]);
+  const withSpecs = byStep(["e2e/browser/a.spec.ts"]);
   assert.deepEqual(withSpecs.e2e, [
     "npm",
     ["run", "test:e2e", "--workspace=@getpaseo/app", "--", "e2e/browser/a.spec.ts"],
@@ -2046,14 +2046,54 @@ test("the app's unit tests try a failed test once more, and the e2e step runs on
   // With no flake listed for the run's tag, or no tag named, app-unit leaves no test out: an
   // empty pattern would match none.
   const all = [
-    "npm",
-    ["run", "test", "--workspace=@getpaseo/app", "--", "--retry=1", "--reporter=verbose"],
+    tests(["--project", "unit"], ["--reporter=verbose"]),
+    tests(["--project", "browser"], ["--reporter=verbose"]),
   ];
-  assert.deepEqual(byStep([], "v0.20.0", [])["app-unit"], all);
-  assert.deepEqual(byStep([], "v0.20.1", [{ name: "a flake", tag: "v0.20.0" }])["app-unit"], all);
-  const noTag = gateSteps([], undefined, [{ name: "a flake", tag: "v0.20.0" }]);
-  assert.deepEqual(noTag.find(([step]) => step === "app-unit").slice(1), all);
+  assert.deepEqual(appUnits(gateSteps([], "v0.20.0", [])), all);
+  assert.deepEqual(appUnits(gateSteps([], "v0.20.1", [{ name: "a flake", tag: "v0.20.0" }])), all);
+  assert.deepEqual(appUnits(gateSteps([], undefined, [{ name: "a flake", tag: "v0.20.0" }])), all);
   assert.equal(byStep([]).e2e, undefined);
+});
+
+test("the app's browser tests run in upstream's shards, each its own Chromium page, the unit tests first", () => {
+  const steps = gateSteps([], "v0.20.0", [], {}, 3);
+  const names = steps.map(([step]) => step);
+  const first = names.indexOf("app-unit");
+  // One app-unit step per run, together, so each appends to app-unit.log and gate names the
+  // retried tests once, after the last.
+  assert.deepEqual(names.slice(first - 1, first + 5), [
+    "app-deps",
+    "app-unit",
+    "app-unit",
+    "app-unit",
+    "app-unit",
+    "two-way-audio",
+  ]);
+  assert.deepEqual(
+    steps
+      .filter(([step]) => step === "app-unit")
+      .map(([, , args]) => args.slice(4, args.indexOf("--retry=1"))),
+    [
+      ["--project", "unit"],
+      ["--project", "browser", "--shard=1/3"],
+      ["--project", "browser", "--shard=2/3"],
+      ["--project", "browser", "--shard=3/3"],
+    ],
+  );
+});
+
+test("the browser shard count is upstream's runner's, one when it splits none", () => {
+  const runner = [
+    'const vitestEntry = join(dirname(require.resolve("vitest/package.json")), "vitest.mjs");',
+    "const BROWSER_SHARDS = 3;",
+    "const CI_BROWSER_CONCURRENCY = 2;",
+  ].join("\n");
+  assert.equal(browserShards(runner), 3);
+  assert.equal(browserShards(runner.replace("= 3;", "= 4;")), 4);
+  assert.equal(browserShards(runner.replace("= 3;", "= 0;")), 1);
+  assert.equal(browserShards("const CI_BROWSER_CONCURRENCY = 2;"), 1);
+  // A tag with no runner (its test script is vitest run alone).
+  assert.equal(browserShards(null), 1);
 });
 
 test("the app-unit step leaves out only the upstream flakes it names", () => {
