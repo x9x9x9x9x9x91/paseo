@@ -2892,7 +2892,7 @@ const kept = () => ({
 const done = (result) => process.stdout.write("\\n" + JSON.stringify(result) + "\\n");
 `;
 
-function keptRun(t, script, { hosts = "almatest@sincoder" } = {}) {
+function keptRun(t, script, { hosts = "almatest@sincoder", answers = null } = {}) {
   const { repo, git } = upstreamRepo(t);
   git("checkout", "-q", "--detach");
   const root = mkdtempSync(path.join(os.tmpdir(), "fork-kept-"));
@@ -2905,9 +2905,10 @@ function keptRun(t, script, { hosts = "almatest@sincoder" } = {}) {
   mkdirSync(bin);
   const sshCalls = path.join(root, "ssh-calls");
   writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  writeFileSync(path.join(bin, "ssh"), `#!/bin/sh\necho "$*" >> '${sshCalls}'\nexit 255\n`, {
-    mode: 0o755,
-  });
+  // A host named in `answers` answers; every other is away.
+  const answered = answers ? `case "$*" in *' ${answers} '*) exit 0;; esac\n` : "";
+  const sshStub = `#!/bin/sh\necho "$*" >> '${sshCalls}'\n${answered}exit 255\n`;
+  writeFileSync(path.join(bin, "ssh"), sshStub, { mode: 0o755 });
   writeFileSync(path.join(bin, "rsync"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", KEPT_PRELUDE + script], {
     encoding: "utf8",
@@ -2951,6 +2952,51 @@ done({ resumed, after: kept() });
   assert.equal(away.after.record.host, "almatest@sincoder");
   assert.equal(away.after.zip, true);
   assert.notEqual(away.sshCalls, "");
+});
+
+test("a kept app 6 hours old goes for another build host that answers, and waits on its own while none does", (t) => {
+  const aged = (at) => `
+keep();
+const record = job.readKept();
+${at === undefined ? "delete record.at;" : `record.at = new Date(Date.now() - ${at}).toISOString();`}
+writeFileSync(path.join(root, "kept-signed.json"), JSON.stringify(record));
+const resumed = ended(() =>
+  job.resumeKept({ ctx: { ...ctx }, options: {}, runDir, kept: job.readKept() }),
+);
+done({ resumed, after: kept() });
+`;
+  const hour = 60 * 60_000;
+  const hosts = "macbook1@macbook1 almatest@sincoder";
+  const other = { hosts, answers: "macbook1@macbook1" };
+  // Kept 6 hours ago, or with no time to read, and macbook1 answers: the kept app goes without
+  // its own host asked, so the run builds afresh on the first build host that answers.
+  for (const [at, since] of [
+    [6 * hour, "20\\d\\d-"],
+    [undefined, "an unknown time"],
+  ]) {
+    const gone = keptRun(t, aged(at), other);
+    assert.deepEqual(gone.resumed, { value: null });
+    assert.deepEqual(gone.after, GONE);
+    assert.match(gone.sshCalls, / macbook1@macbook1 /);
+    assert.doesNotMatch(gone.sshCalls, /almatest@sincoder/);
+    const why = `it waited on almatest@sincoder since ${since}.* and macbook1@macbook1 answers`;
+    assert.match(gone.log, new RegExp(`kept signed 0\\.20\\.1-fork\\.1 goes, as ${why}; building`));
+  }
+  // Aged with no other build host answering: it stays for its own, as signing it again gains
+  // nothing.
+  const waits = keptRun(t, aged(6 * hour), { hosts });
+  assert.equal(waits.resumed.threw, "HostAway", JSON.stringify(waits.resumed));
+  assert.equal(waits.after.zip, true);
+  assert.match(waits.log, /waits on almatest@sincoder since .*: no other build host answers/);
+  // Younger, its host away: it stays for the next hour, another build host answering or not.
+  for (const options of [{}, other]) {
+    const young = keptRun(t, aged(6 * hour - 10 * 60_000), options);
+    assert.equal(young.resumed.threw, "HostAway", JSON.stringify(young.resumed));
+    assert.equal(young.after.record.host, "almatest@sincoder");
+    assert.equal(young.after.zip, true);
+    assert.doesNotMatch(young.sshCalls, /macbook1/);
+    assert.doesNotMatch(young.log, /no other build host answers/);
+  }
 });
 
 test("a keep that fails at a busy package half is logged, and the busy host still ends the run", (t) => {
