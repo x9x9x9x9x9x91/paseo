@@ -2145,7 +2145,7 @@ function signHere({ version, owner, runDir }) {
  * ticket that did not staple is notarize's and outside, as the keychain path's stapler is;
  * Gatekeeper or codesign refusing the signed app is verify's; the program's pinned osx-sign not
  * the build's, said by the plan's own line anywhere in the log, is signer's, whose fix is the
- * program's pin in Alma's repo; any other failure the sign step's (ALM-4279).
+ * program's pin in the factory's repo; any other failure the sign step's (ALM-4279).
  */
 export function signedBy({
   program,
@@ -3224,7 +3224,7 @@ export function failureNotice({
     ask = `Find which merged features' commits leave ${RELEASE_BRANCH} and which pulls leave UPSTREAM_PULLS for upstream ${ctx.latestTag} with branch ${head} ${from}, by fork/README.md's Retirement; taking commits off the published branch is Tim's word`;
   } else if (step === "signer" && /is pinned here/.test(error.message ?? "")) {
     // mini1's release program signs with the osx-sign it pins, not the build's (signedBy)
-    ask = `Find which @electron/osx-sign upstream ${ctx.latestTag} builds with ${from}: the release account's program on mini1 signs only with the version it pins, so the fix is OSX_SIGN_VERSION in Alma's scripts/agent-host/substrate-release, landed and installed on mini1 by root's update (Tim's paste), never a commit on ${RELEASE_BRANCH}`;
+    ask = `Find which @electron/osx-sign upstream ${ctx.latestTag} builds with ${from}: the release account's program on mini1 signs only with the version it pins, so the fix is OSX_SIGN_VERSION in the factory's scripts/agent-host/substrate-release, landed and installed on mini1 by root's update (Tim's paste), never a commit on ${RELEASE_BRANCH}`;
   } else if (step === "notarize" && notaryRefused(error.message ?? "")) {
     // Refused after the check before the build let the run in: the next run's check holds it.
     ask = `Find why Apple's notary refused ${NOTARY_PROFILE} at notarize for upstream ${ctx.latestTag} with branch ${head} ${from}; a refused sign-in is Tim's step (a new app-specific password for a 401, the developer agreement for a 403) and needs no fix on ${RELEASE_BRANCH}, so name it as his step`;
