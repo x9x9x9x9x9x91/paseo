@@ -234,6 +234,9 @@ test("a head ships the published app when it changes only the job's own files, r
   commit("fork: the job's own files");
   const tools = rev();
   assert.equal(onlyToolsChanged(published, tools, { cwd: repo }), true);
+  write("paseo.json", '{ "worktree": { "setup": [] } }\n');
+  commit("fork: no worktree setup");
+  assert.equal(onlyToolsChanged(published, rev(), { cwd: repo }), true);
   write("fork/release.mjs", jobWith(`"-c.publish.channel=latest"`, `"-c.publish.channel=beta"`));
   commit("fork: the update feed");
   assert.equal(onlyToolsChanged(published, rev(), { cwd: repo }), false);
@@ -304,13 +307,15 @@ test("the fork's own commits are told apart from its features", () => {
   );
 });
 
-test("a fork release changes the app, the build config and the smoke deadline only", () => {
+test("a fork release changes the app, the build config, the smoke deadline and paseo.json only", () => {
   assert.deepEqual(
     pathsOutsideScope([
       "packages/app/src/panels/agent-panel.tsx",
       "packages/desktop/electron-builder.yml",
       "packages/desktop/e2e/packaged-app-smoke.js",
       "fork/release.mjs",
+      "paseo.json",
+      "packages/server/paseo.json",
       "packages/server/src/server/session.ts",
       "packages/protocol/src/messages.ts",
       "packages/server/src/server/index.ts",
@@ -321,6 +326,7 @@ test("a fork release changes the app, the build config and the smoke deadline on
       "package-lock.json",
     ]),
     [
+      "packages/server/paseo.json",
       "packages/server/src/server/session.ts",
       "packages/protocol/src/messages.ts",
       "packages/server/src/server/index.ts",
