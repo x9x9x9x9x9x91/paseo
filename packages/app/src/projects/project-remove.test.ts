@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   getCurrentProjectRemoveReadiness,
+  getProjectRemoveBlockedToastKey,
   getProjectRemoveReadiness,
   removeProjectFromHosts,
   type ProjectRemoveProject,
@@ -75,6 +76,15 @@ describe("project remove policy", () => {
       kind: "host_disconnected",
       serverIds: ["host-never-connected"],
     });
+  });
+
+  it("says a disconnected host is not connected and a host too old needs an update", () => {
+    expect(
+      getProjectRemoveBlockedToastKey({ kind: "host_disconnected", serverIds: ["host-b"] }),
+    ).toBe("sidebar.project.toasts.hostDisconnected");
+    expect(
+      getProjectRemoveBlockedToastKey({ kind: "needs_host_update", serverIds: ["host-b"] }),
+    ).toBe("sidebar.project.toasts.updateHostToRemove");
   });
 
   it("removes the project from every participating host", async () => {

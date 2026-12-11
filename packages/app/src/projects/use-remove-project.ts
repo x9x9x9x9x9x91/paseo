@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useToast } from "@/contexts/toast-context";
 import {
   getCurrentProjectRemoveReadiness,
+  getProjectRemoveBlockedToastKey,
   removeProjectFromHosts,
   type ProjectRemoveTarget,
 } from "@/projects/project-remove";
@@ -62,19 +63,9 @@ export function useRemoveProject(input: {
       isRemovingRef.current = true;
       setIsRemoving(true);
       const readiness = getCurrentProjectRemoveReadiness({ hosts });
-      if (readiness.kind === "host_disconnected") {
+      if (readiness.kind !== "ready") {
         if (mountedRef.current) {
-          toast.error(t("sidebar.project.toasts.hostDisconnected"));
-        }
-        isRemovingRef.current = false;
-        if (mountedRef.current) {
-          setIsRemoving(false);
-        }
-        return "failed";
-      }
-      if (readiness.kind === "needs_host_update") {
-        if (mountedRef.current) {
-          toast.error(t("sidebar.project.toasts.updateHostToRemove"));
+          toast.error(t(getProjectRemoveBlockedToastKey(readiness)));
         }
         isRemovingRef.current = false;
         if (mountedRef.current) {

@@ -70,6 +70,19 @@ export function getProjectRemoveReadiness(input: {
   return { kind: "ready", targets };
 }
 
+/**
+ * The toast key for a readiness that blocks removal: a disconnected host says so, a host too old
+ * says to update it. The remove handler takes one exit for every not-ready readiness and reads its
+ * message here, so it keeps upstream's branch count under oxlint's complexity cap (ALM-7950).
+ */
+export function getProjectRemoveBlockedToastKey(
+  readiness: Exclude<ProjectRemoveReadiness, { kind: "ready" }>,
+): "sidebar.project.toasts.hostDisconnected" | "sidebar.project.toasts.updateHostToRemove" {
+  return readiness.kind === "host_disconnected"
+    ? "sidebar.project.toasts.hostDisconnected"
+    : "sidebar.project.toasts.updateHostToRemove";
+}
+
 /** A host counts as connected when it is online and has sent its server info. */
 export function getCurrentProjectRemoveReadiness(
   project: ProjectRemoveProject,
