@@ -2360,22 +2360,22 @@ test("a run waits while Ableton Live is open, by pgrep's exact process name", ()
 
 test("a run whose build host was busy or away exits 0 and counts nothing", () => {
   const settled = [];
-  const settle = (tried) => {
+  const settleRun = (tried) => {
     settled.push(tried.outcome);
     return tried.outcome === "published" ? 0 : 1;
   };
   // tryWork's null: the host away or busy, no outcome to settle, so no failure is counted.
-  assert.equal(triedExit(null, { dryRun: false, settle }), 0);
+  assert.equal(triedExit(null, { dryRun: false, settleRun }), 0);
   assert.deepEqual(settled, []);
   // A run that worked or failed still settles, and a failure still exits 1.
   const failed = { outcome: "failed", failure: new Error("lint") };
-  assert.equal(triedExit(failed, { dryRun: false, settle }), 1);
-  assert.equal(triedExit({ outcome: "published", failure: null }, { dryRun: false, settle }), 0);
+  assert.equal(triedExit(failed, { dryRun: false, settleRun }), 1);
+  assert.equal(triedExit({ outcome: "published", failure: null }, { dryRun: false, settleRun }), 0);
   assert.deepEqual(settled, ["failed", "published"]);
   // A dry run exits on its outcome and settles nothing; with the host away it proved nothing.
-  assert.equal(triedExit(null, { dryRun: true, settle }), 1);
-  assert.equal(triedExit(failed, { dryRun: true, settle }), 1);
-  assert.equal(triedExit({ outcome: "gated", failure: null }, { dryRun: true, settle }), 0);
+  assert.equal(triedExit(null, { dryRun: true, settleRun }), 1);
+  assert.equal(triedExit(failed, { dryRun: true, settleRun }), 1);
+  assert.equal(triedExit({ outcome: "gated", failure: null }, { dryRun: true, settleRun }), 0);
   assert.deepEqual(settled, ["failed", "published"]);
 });
 
