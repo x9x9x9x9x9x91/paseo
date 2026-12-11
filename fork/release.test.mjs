@@ -682,7 +682,7 @@ test("the release program's sign gets the zip on stdin, its answer kept, its bus
       "sign: Paseo.app as Developer ID Application: Tim Roth (HKM8HFGKC6), from its plan\nsubstrate-release: the plan asks for osx-sign 1.4.0, and 1.3.3 is pinned here\nsubstrate-release: the signing of Paseo.app failed\n",
     ),
   );
-  // the program's osx-sign is pinned in Alma's repo: the signer's step, whose ask names that pin
+  // the program's osx-sign is pinned in the factory's repo: the signer's step, whose ask names that pin
   assert.equal(refused.step, "signer");
   assert.equal(refused.outside, false);
   assert.match(readFileSync(refused.logFile, "utf8"), /osx-sign 1\.4\.0/);
@@ -694,10 +694,10 @@ test("the release program's sign gets the zip on stdin, its answer kept, its bus
     previous: "0.16.1-fork.1",
     runDir: "/x/runs/r",
   }).ask;
-  assert.match(pinAsk, /OSX_SIGN_VERSION in Alma's scripts\/agent-host\/substrate-release/);
+  assert.match(pinAsk, /OSX_SIGN_VERSION in the factory's scripts\/agent-host\/substrate-release/);
   assert.match(pinAsk, /never a commit on fork\/release$/);
   assert.match(refused.message, /osx-sign 1\.4\.0, and 1\.3\.3 is pinned here/);
-  // the program's own words (scripts/agent-host/substrate-release in Alma's repo)
+  // the program's own words (scripts/agent-host/substrate-release in the factory's repo)
   const submitted =
     "sign: Paseo.app as Developer ID Application: Tim Roth (HKM8HFGKC6), from its plan\nnotarize: submitted, waiting for Apple's verdict (up to 1 h)\n";
   const took = `${submitted}substrate-release: Apple did not accept Paseo.app: \n`;
