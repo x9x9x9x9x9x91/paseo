@@ -3150,25 +3150,33 @@ function agentFixes(kept) {
 
 /**
  * The silencing comments an edit brings in, of its `git diff -U0`: each added line's text from
- * where `mark` matches to its end that no line taken away held in the same words, one for one, the
- * file headers left out. A line edited or moved with its comment as it was brings none; a rule
- * added to that comment, or a comment traded for another, does.
+ * where `mark` matches to its end that no line taken away from the same file held in the same
+ * words, one for one, the file headers left out. A line edited or moved with its comment as it was
+ * brings none; a rule added to that comment, or a comment traded for another, does. File by file,
+ * as the fold puts back an edit to a file that is upstream's (formatPort), so a comment taken out
+ * there excuses none put into the port.
  */
 export function newMarks(diff, mark) {
-  const texts = { "+": [], "-": [] };
+  const files = [];
   let inHunk = false;
   for (const line of diff.split("\n")) {
     const at = line.search(mark);
-    if (line.startsWith("diff --git ")) inHunk = false;
-    else if (line.startsWith("@@")) inHunk = true;
-    else if (inHunk && at >= 0) texts[line[0]]?.push(line.slice(at).trim());
+    if (line.startsWith("diff --git ")) {
+      files.push({ "+": [], "-": [] });
+      inHunk = false;
+    } else if (line.startsWith("@@")) {
+      inHunk = files.length > 0;
+    } else if (inHunk && at >= 0) {
+      files.at(-1)[line[0]]?.push(line.slice(at).trim());
+    }
   }
-  const gone = texts["-"];
-  return texts["+"].filter((text) => {
-    const held = gone.indexOf(text);
-    if (held >= 0) gone.splice(held, 1);
-    return held < 0;
-  });
+  return files.flatMap(({ "+": added, "-": gone }) =>
+    added.filter((text) => {
+      const held = gone.indexOf(text);
+      if (held >= 0) gone.splice(held, 1);
+      return held < 0;
+    }),
+  );
 }
 
 /**
