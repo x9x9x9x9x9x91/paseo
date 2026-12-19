@@ -226,6 +226,7 @@ export const TOOLS_PARTS = new Set([
   "LINT_FOLD",
   "lintFiles",
   "lintPort",
+  "keptLintFix",
   "runFormatter",
   "pruneRuns",
   "retireLaunchAgent",
@@ -2845,10 +2846,12 @@ export function rebaseOnto({
   const base = git(["rev-parse", `${oldBase}^{commit}`], at);
   const kept = keptRebase(readKeptRebase(cwd), { onto, base, head, drop, ...at });
   let resolvedBy = kept?.resolvedBy ?? null;
+  // The agent's lint fix in the kept port (lintPort) is in whatever is replayed onto it.
+  const lintFixed = kept?.lintFixed ? { lintFixed: true } : {};
   const record = (source, result) => {
     if (!keep) return false;
     const upTo = drop.filter((sha) => isAncestor(sha, source, at));
-    writeKeptRebase({ onto, base, source, result, drop: upTo, resolvedBy }, at);
+    writeKeptRebase({ onto, base, source, result, drop: upTo, resolvedBy, ...lintFixed }, at);
     return true;
   };
   if (kept) {
@@ -3050,8 +3053,9 @@ export function lintFiles(report) {
  * every error in a file the branch changes on `tag`: the conflict agent gets the report once in the
  * build clone, since such code is on no branch for a commit to fix, and its edits are folded
  * into the last commits that change those files, as formatPort folds the formatter's (ALM-8516).
- * The kept rebase then holds that head (`keep`, as rebaseOnto's), so the next run starts from the
- * fix. Returns the files of the report, for the checks to run again, or null with the port as it
+ * The kept rebase then holds that head and says so (`keep`, as rebaseOnto's; `lintFixed`), so the
+ * next run starts from the fix and the release's note tells Tim of it (releaseNotices). Returns
+ * the files of the report, for the checks to run again, or null with the port as it
  * was: no port, another step's failure, an error in a file that is upstream's, or an agent that
  * did not answer FIXED or changed nothing of the port.
  */
@@ -3083,8 +3087,16 @@ export function lintPort(
   const head = formatPort(tag, { ...at, format: fix, as: LINT_FOLD });
   if (head === before) return null;
   const kept = keep ? readKeptRebase(cwd) : null;
-  if (kept?.result === before) writeKeptRebase({ ...kept, result: head }, at);
+  if (kept?.result === before) writeKeptRebase({ ...kept, result: head, lintFixed: true }, at);
   return files;
+}
+
+/**
+ * Whether the port onto `tag` carries the agent's lint fix, this run's or an earlier one's, as its
+ * kept rebase says (lintPort); never in a dry run, which keeps none.
+ */
+function keptLintFix(tag, { dryRun }) {
+  return Boolean(tag && !dryRun && readKeptRebase()?.lintFixed);
 }
 
 function runFormatter({ runDir, cwd, env }) {
@@ -3161,6 +3173,7 @@ function release({
   if (checks || formatOnto) {
     features = checkOnSeat({ runDir, checks, formatOnto, major, features, keep: !options.dryRun });
   }
+  ctx.lintFixed = keptLintFix(formatOnto, options);
   ctx.host = pickBuildHost(runDir);
   let what = "";
   if (gateOnly) what = ", the gate only";
@@ -3281,6 +3294,7 @@ export function keepSigned({ ctx, runDir, job, handover, features }) {
     features,
     superseded: ctx.superseded ?? [],
     resolvedBy: ctx.resolvedBy ?? null,
+    lintFixed: ctx.lintFixed ?? false,
     at: now(),
   };
   writeAtomically(KEPT_RECORD, `${JSON.stringify(kept, null, 2)}\n`);
@@ -3338,6 +3352,7 @@ export function resumeKept({ ctx, options, runDir, kept }) {
     host: kept.host,
     superseded: kept.superseded,
     resolvedBy: kept.resolvedBy,
+    lintFixed: kept.lintFixed ?? false,
   });
   log(`  packing the kept signed ${version} on ${ctx.host}, signed by an earlier run`);
   try {
@@ -3554,7 +3569,7 @@ export function releaseKey(tag) {
  * per attempt. `open` is the releases whose note is an open ask. A failure (`failed`, its
  * failureNotice) rewrites the built release's note and settles an older release's as a report;
  * a published or retired run rewrites each open note as a report that needs nobody, the built
- * release's saying what went out, a resolved conflict included. A `gated` run rewrites only the
+ * release's saying what went out, a resolved conflict and the agent's lint fix (lintPort) included. A `gated` run rewrites only the
  * built release's note, as a report that the app stays the published one, and leaves an older
  * release's open. Returns the notices and the releases left open.
  */
@@ -3592,10 +3607,13 @@ export function releaseNotices({ ctx, open = [], failed, gated = false, runDir }
     notices.push(needs ? { ...notice, needs } : notice);
     return { notices, open: [built] };
   }
-  if (open.includes(built) || ctx.resolvedBy) {
-    const conflict = ctx.resolvedBy
+  if (open.includes(built) || ctx.resolvedBy || ctx.lintFixed) {
+    let conflict = ctx.resolvedBy
       ? ` Upstream ${built} conflicted with the fork's commits, and the conflict agent resolved it before every check passed.`
       : "";
+    if (ctx.lintFixed) {
+      conflict += ` Upstream ${built}'s lint refused code in the fork's commits as they stand on it, and the conflict agent fixed it before every check passed.`;
+    }
     notices.push({
       level: "info",
       standing: true,

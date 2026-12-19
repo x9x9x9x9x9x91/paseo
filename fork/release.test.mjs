@@ -1223,6 +1223,9 @@ test("a rebase the agent resolved is kept, so the next run ports only the commit
   const kept = readKeptRebase(repo);
   assert.equal(kept.source, rev("fork~1"));
   assert.equal(show(kept.result, first), "the port of a 1\n");
+  // As lintPort marks a port whose lint the agent fixed: the mark stays with what is replayed on it.
+  const record = path.join(repo, ".git", "fork-kept-rebase.json");
+  writeFileSync(record, `${JSON.stringify({ ...kept, lintFixed: true })}\n`);
 
   // A fix lands on the branch; try 2 ports b and the fix's commit replays, a is not ported again.
   git("checkout", "-q", "fork");
@@ -1237,6 +1240,7 @@ test("a rebase the agent resolved is kept, so the next run ports only the commit
   assert.equal(kept.result, rev("HEAD~2"));
   const whole = rev("HEAD");
   assert.equal(readKeptRebase(repo).source, rev("fork"));
+  assert.equal(readKeptRebase(repo).lintFixed, true);
 
   // Try 3 on the same branch: the kept rebase is the candidate as it was, with no agent.
   git("checkout", "-q", "fork");
@@ -1252,6 +1256,7 @@ test("a rebase the agent resolved is kept, so the next run ports only the commit
   rebase({ ports });
   assert.equal(agentRuns().length, 5);
   assert.equal(show("HEAD", first), "the port of a 4\n");
+  assert.equal(readKeptRebase(repo).lintFixed, undefined);
 });
 
 test("a rebase that stops on six commits is ported whole in one run", (t) => {
@@ -2002,7 +2007,7 @@ test("a port's red lint goes to the agent once, its fix folded into the last com
   // The next run starts from the fixed port: the kept rebase and its ref hold that head.
   const kept = readKeptRebase(repo);
   assert.equal(kept.result, out("rev-parse", "HEAD"));
-  assert.deepEqual([kept.source, kept.resolvedBy], ["s", "agent"]);
+  assert.deepEqual([kept.source, kept.resolvedBy, kept.lintFixed], ["s", "agent", true]);
   assert.equal(out("rev-parse", "refs/fork/kept-rebase"), kept.result);
   assert.match(
     jobLog(),
@@ -2019,6 +2024,7 @@ test("a red lint the agent may not or does not fix leaves the port as it was", (
     assert.equal(out("rev-parse", "HEAD"), port);
     assert.equal(out("status", "--porcelain"), "");
     assert.equal(readKeptRebase(repo).result, port);
+    assert.equal(readKeptRebase(repo).lintFixed, undefined);
   };
   const edits = { [FIRST]: "return keys; // again\n" };
   // An error in a file that is upstream's is no port's to fix, whatever lies beside it.
@@ -3045,6 +3051,12 @@ test("a newer upstream release settles an older one's note, and a quiet publish 
   const resolved = releaseNotices({ ctx: { ...publish, resolvedBy: "agent" }, runDir: "r" });
   assert.equal(resolved.notices.length, 1);
   assert.match(resolved.notices[0].body, /the conflict agent resolved it/);
+  assert.doesNotMatch(resolved.notices[0].body, /lint/);
+  // The agent's lint fix alone is told too, as code no commit on the branch wrote.
+  const linted = releaseNotices({ ctx: { ...publish, lintFixed: true }, runDir: "r" });
+  assert.equal(linted.notices.length, 1);
+  assert.match(linted.notices[0].body, /v0\.13\.2's lint refused code in the fork's commits/);
+  assert.doesNotMatch(linted.notices[0].body, /conflicted with/);
 });
 
 test("a standing notice still waiting gives way to a newer one under its key", () => {
@@ -3098,6 +3110,7 @@ test("a signed app whose package half met a busy host is kept outside its run, f
     host: "almatest@sincoder",
     superseded: [],
     resolvedBy: "agent",
+    lintFixed: true,
   };
   const job = {
     version: ctx.version,
@@ -3126,6 +3139,7 @@ test("a signed app whose package half met a busy host is kept outside its run, f
   assert.equal(seen.kept.head, head);
   assert.deepEqual(seen.kept.job, { ...job, head });
   assert.equal(seen.kept.resolvedBy, "agent");
+  assert.equal(seen.kept.lintFixed, true);
   assert.deepEqual(seen.kept.features, ["feat(app): the fork's a"]);
   assert.equal(seen.keptRef, head);
   assert.equal(seen.survived, "the signed app\n");
