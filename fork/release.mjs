@@ -229,7 +229,7 @@ export const TOOLS_PARTS = new Set([
   "typeFiles",
   "PORT_CHECKS",
   "agentFixes",
-  "markedLines",
+  "newMarks",
   "fixPort",
   "keptFixes",
   "runFormatter",
@@ -3105,8 +3105,8 @@ export function typeFiles(report, dirs) {
 /**
  * The checks whose red in a port's own files goes to the conflict agent (fixPort): how each one's
  * report names the files its errors lie in (`files`, with the build clone's `cwd`), what an edit
- * that silences it adds (`silenced`, refused in a fix of any of them when the edit leaves more such
- * lines than it found), and its words in the agent's ask (fixPrompt). Typecheck is
+ * that silences it adds (`silenced`, refused in a fix of any of them unless the edit found it there
+ * in the same words), and its words in the agent's ask (fixPrompt). Typecheck is
  * one as lint is, since the agent ports where nothing checks its types.
  */
 const PORT_CHECKS = new Map([
@@ -3149,18 +3149,26 @@ function agentFixes(kept) {
 }
 
 /**
- * How many lines a `git diff -U0` adds (`sign` "+") or takes away ("-") that match `mark`, its file
- * headers left out, so an edit to a line that already held a silencing comment counts on both sides.
+ * The silencing comments an edit brings in, of its `git diff -U0`: each added line's text from
+ * where `mark` matches to its end that no line taken away held in the same words, one for one, the
+ * file headers left out. A line edited or moved with its comment as it was brings none; a rule
+ * added to that comment, or a comment traded for another, does.
  */
-export function markedLines(diff, sign, mark) {
+export function newMarks(diff, mark) {
+  const texts = { "+": [], "-": [] };
   let inHunk = false;
-  let count = 0;
   for (const line of diff.split("\n")) {
+    const at = line.search(mark);
     if (line.startsWith("diff --git ")) inHunk = false;
     else if (line.startsWith("@@")) inHunk = true;
-    else if (inHunk && line.startsWith(sign) && mark.test(line)) count += 1;
+    else if (inHunk && at >= 0) texts[line[0]]?.push(line.slice(at).trim());
   }
-  return count;
+  const gone = texts["-"];
+  return texts["+"].filter((text) => {
+    const held = gone.indexOf(text);
+    if (held >= 0) gone.splice(held, 1);
+    return held < 0;
+  });
 }
 
 /**
@@ -3172,8 +3180,8 @@ export function markedLines(diff, sign, mark) {
  * rebaseOnto's; `agentFixed`), so the next run starts from the fix and the release's note tells Tim
  * of it (releaseNotices). Returns the files of the report, for the checks to run again, or null
  * with the port as it was: no port, another step's failure, an error in a file that is upstream's,
- * or an agent whose reply's last line is not FIXED, whose edit leaves more lines that silence a
- * check than it found (markedLines) or changes nothing of the port.
+ * or an agent whose reply's last line is not FIXED, whose edit brings in a comment that silences a
+ * check (newMarks) or changes nothing of the port.
  */
 export function fixPort(
   error,
@@ -3199,10 +3207,10 @@ export function fixPort(
     const reply = askAgent({ step, tag, files, report: report.slice(-40_000), runDir, cwd });
     const said = reply.stdout.trim().split("\n").at(-1).slice(0, 300);
     // A check silenced, this one or another, is no fix, whatever the reply says: the edit goes
-    // and the red stands. A line that held its comment before the edit silences nothing new.
+    // and the red stands. A comment the edit found and left in its own words silences nothing new.
     const edit = run("git", ["diff", "-U0"], { ...at, quiet: true }).stdout;
     const silenced = [...PORT_CHECKS.values()].some(
-      ({ silenced: mark }) => markedLines(edit, "+", mark) > markedLines(edit, "-", mark),
+      (each) => newMarks(edit, each.silenced).length > 0,
     );
     if (reply.status === 0 && /^\W*FIXED\W*$/.test(said) && !silenced) return;
     git(["reset", "-q", "--hard"], at);

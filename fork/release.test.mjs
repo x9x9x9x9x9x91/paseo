@@ -2054,6 +2054,16 @@ test("a red lint the agent may not or does not fix leaves the port as it was", (
   };
   untouched(lint({ reply: "Done.\n**FIXED**", edits: silenced }), 1);
   assert.match(jobLog(), /fixed no lint \(exit 0\): its edit silences a check with a comment/);
+  // Nor is a rule added to the comment b already holds, or that comment traded for a new one.
+  const widened = {
+    [SECOND]: "the fork's b // eslint-disable-line no-console, oxc/no-map-spread\n",
+  };
+  untouched(lint({ edits: widened }), 1);
+  const traded = {
+    [SECOND]: "the fork's b\n",
+    [FIRST]: "// oxlint-disable-next-line oxc/no-map-spread\nreturn [...keys]; // again\n",
+  };
+  untouched(lint({ edits: traded }), 1);
   // A dry run fixes the port and leaves the kept rebase as it reads it.
   const dry = lint({ keep: false, edits });
   assert.deepEqual(dry.fixed, [FIRST]);
