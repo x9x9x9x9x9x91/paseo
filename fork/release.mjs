@@ -229,6 +229,7 @@ export const TOOLS_PARTS = new Set([
   "typeFiles",
   "PORT_CHECKS",
   "agentFixes",
+  "newMarks",
   "fixPort",
   "keptFixes",
   "runFormatter",
@@ -3104,8 +3105,8 @@ export function typeFiles(report, dirs) {
 /**
  * The checks whose red in a port's own files goes to the conflict agent (fixPort): how each one's
  * report names the files its errors lie in (`files`, with the build clone's `cwd`), what an edit
- * that silences it adds (`silenced`, refused in a fix of any of them), and its words in the agent's
- * ask (fixPrompt). Typecheck is
+ * that silences it adds (`silenced`, refused in a fix of any of them unless the edit found it there
+ * in the same words), and its words in the agent's ask (fixPrompt). Typecheck is
  * one as lint is, since the agent ports where nothing checks its types.
  */
 const PORT_CHECKS = new Map([
@@ -3148,6 +3149,37 @@ function agentFixes(kept) {
 }
 
 /**
+ * The silencing comments an edit brings in, of its `git diff -U0`: each added line's text from
+ * where `mark` matches to its end that no line taken away from the same file held in the same
+ * words, one for one, the file headers left out. A line edited or moved with its comment as it was
+ * brings none; a rule added to that comment, or a comment traded for another, does. File by file,
+ * as the fold puts back an edit to a file that is upstream's (formatPort), so a comment taken out
+ * there excuses none put into the port.
+ */
+export function newMarks(diff, mark) {
+  const files = [];
+  let inHunk = false;
+  for (const line of diff.split("\n")) {
+    const at = line.search(mark);
+    if (line.startsWith("diff --git ")) {
+      files.push({ "+": [], "-": [] });
+      inHunk = false;
+    } else if (line.startsWith("@@")) {
+      inHunk = files.length > 0;
+    } else if (inHunk && at >= 0) {
+      files.at(-1)[line[0]]?.push(line.slice(at).trim());
+    }
+  }
+  return files.flatMap(({ "+": added, "-": gone }) =>
+    added.filter((text) => {
+      const held = gone.indexOf(text);
+      if (held >= 0) gone.splice(held, 1);
+      return held < 0;
+    }),
+  );
+}
+
+/**
  * A port the rebase wrote onto `tag` with a check red on the px box (`error`, checkOnSeat's; one of
  * PORT_CHECKS), every error in a file the branch changes on `tag`: the conflict agent gets the
  * report once in the build clone, since such code is on no branch for a commit to fix, and its
@@ -3156,8 +3188,8 @@ function agentFixes(kept) {
  * rebaseOnto's; `agentFixed`), so the next run starts from the fix and the release's note tells Tim
  * of it (releaseNotices). Returns the files of the report, for the checks to run again, or null
  * with the port as it was: no port, another step's failure, an error in a file that is upstream's,
- * or an agent whose reply's last line is not FIXED, whose edit adds a line that silences the check
- * or changes nothing of the port.
+ * or an agent whose reply's last line is not FIXED, whose edit brings in a comment that silences a
+ * check (newMarks) or changes nothing of the port.
  */
 export function fixPort(
   error,
@@ -3183,11 +3215,10 @@ export function fixPort(
     const reply = askAgent({ step, tag, files, report: report.slice(-40_000), runDir, cwd });
     const said = reply.stdout.trim().split("\n").at(-1).slice(0, 300);
     // A check silenced, this one or another, is no fix, whatever the reply says: the edit goes
-    // and the red stands.
-    const added = run("git", ["diff", "-U0"], { ...at, quiet: true }).stdout.split("\n");
-    const marks = [...PORT_CHECKS.values()].map((each) => each.silenced);
-    const silenced = added.some(
-      (line) => line.startsWith("+") && marks.some((mark) => mark.test(line)),
+    // and the red stands. A comment the edit found and left in its own words silences nothing new.
+    const edit = run("git", ["diff", "-U0"], { ...at, quiet: true }).stdout;
+    const silenced = [...PORT_CHECKS.values()].some(
+      (each) => newMarks(edit, each.silenced).length > 0,
     );
     if (reply.status === 0 && /^\W*FIXED\W*$/.test(said) && !silenced) return;
     git(["reset", "-q", "--hard"], at);
