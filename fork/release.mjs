@@ -207,10 +207,10 @@ export const TOOLS_PARTS = new Set([
   "conflictAgentArgs",
   "headlessAgent",
   "conflictAgent",
-  "LINT_AGENT_TOOLS",
-  "lintPrompt",
-  "lintAgentArgs",
-  "lintAgent",
+  "FIX_AGENT_TOOLS",
+  "fixPrompt",
+  "fixAgentArgs",
+  "fixAgent",
   "resolveConflicts",
   "KEPT_REBASE_FILE",
   "KEPT_REBASE_REF",
@@ -223,10 +223,14 @@ export const TOOLS_PARTS = new Set([
   "keepUpToStop",
   "formatPort",
   "FORMAT_FOLD",
-  "LINT_FOLD",
+  "fixFold",
   "lintFiles",
-  "lintPort",
-  "keptLintFix",
+  "packageDirs",
+  "typeFiles",
+  "PORT_CHECKS",
+  "agentFixes",
+  "fixPort",
+  "keptFixes",
   "runFormatter",
   "pruneRuns",
   "retireLaunchAgent",
@@ -1857,22 +1861,27 @@ function seatMiss({ ran, seat, took, logFile, notesFile }) {
  * or during the checks) are HostAway: nothing counted, the next hour tries again. No lane-test-seat
  * at its path fails at `seat`. A ship that failed otherwise, a box that had
  * the copy but never started the checks (its install failed) or one that left no result (cut at its
- * cap) fails at `seat`, so a fault there is counted and told. A port whose lint is red in its own
- * files goes to the conflict agent once (`fixLint`, lintPort, with `keep` as rebaseOnto's) and is
- * checked again from the start, the first run's seat logs kept as `lint-red-*`; a second red fails
- * the run. Returns the release's features, read again after a fold.
+ * cap) fails at `seat`, so a fault there is counted and told. A port whose lint or typecheck is red
+ * in its own files goes to the conflict agent (`fix`, fixPort, with `keep` as rebaseOnto's), each
+ * check once a run, and is checked again from the start, the red run's seat logs kept as
+ * `<step>-red-*`; a second red at that step fails the run. Returns the release's features, read
+ * again after a fold.
  */
-export function checkOnSeat({ keep = true, fixLint = lintPort, ...check }) {
+export function checkOnSeat({ keep = true, fix = fixPort, ...check }) {
   const { runDir, formatOnto } = check;
-  try {
-    return seatChecks(check);
-  } catch (error) {
-    if (!fixLint(error, { runDir, tag: formatOnto, keep })) throw error;
+  const fixed = new Set();
+  for (;;) {
+    try {
+      return seatChecks(check);
+    } catch (error) {
+      const again = !fixed.has(error.step) && fix(error, { runDir, tag: formatOnto, keep });
+      if (!again) throw error;
+      fixed.add(error.step);
+      for (const name of ["seat.log", "seat-notes.log"]) {
+        renameSync(path.join(runDir, name), path.join(runDir, `${error.step}-red-${name}`));
+      }
+    }
   }
-  for (const name of ["seat.log", "seat-notes.log"]) {
-    renameSync(path.join(runDir, name), path.join(runDir, `lint-red-${name}`));
-  }
-  return seatChecks(check);
 }
 
 /** One run of the candidate's checks on a px box, or its kept pass (checkOnSeat). */
@@ -2665,11 +2674,11 @@ function conflictAgent({ commit, oldBase, newBase, files, runDir }) {
 }
 
 /**
- * What the conflict agent may run on a port's red lint (lintPort): reads, edits and git's read
+ * What the conflict agent may run on a port's red check (fixPort): reads, edits and git's read
  * commands. No git add, as the fold takes its edits from the working tree (formatPort), and no
- * Write, as a lint fix adds no file.
+ * Write, as such a fix adds no file.
  */
-export const LINT_AGENT_TOOLS = [
+export const FIX_AGENT_TOOLS = [
   "Read",
   "Edit",
   "Glob",
@@ -2680,39 +2689,42 @@ export const LINT_AGENT_TOOLS = [
   "Bash(git status:*)",
 ].join(",");
 
-export function lintPrompt({ tag, files, report }) {
-  return `You are fixing lint errors in a fork of Paseo (${FORK_REPO}).
-The fork's release branch is upstream's stable tag plus a few commits of its own. They were replayed onto upstream's new stable tag ${tag} (git log ${tag}..HEAD), and upstream's linter (npm run lint) then failed on the result, in files those commits change:
+/** The conflict agent's ask on a port's red `step`, one of PORT_CHECKS, in that check's words. */
+export function fixPrompt({ step, tag, files, report }) {
+  const check = PORT_CHECKS.get(step);
+  return `You are fixing ${check.errors} in a fork of Paseo (${FORK_REPO}).
+The fork's release branch is upstream's stable tag plus a few commits of its own. They were replayed onto upstream's new stable tag ${tag} (git log ${tag}..HEAD), and upstream's ${check.what} (npm run ${step}) then failed on the result, in files those commits change:
 ${files.map((file) => `- ${file}`).join("\n")}
 
-Its report, whose line numbers are of the files as upstream's formatter leaves them and can be a few lines off here:
+Its report, ${check.reads}:
 
 ${report}
 
-Fix every error it names, so the code does what it did before, written as upstream's lint rules ask. Read how the commits changed the code (git log -p ${tag}..HEAD -- <file>) and how upstream writes the same thing nearby. Never silence a rule: no disable comment, no change to the lint config.
+Fix every error it names, so the code does what it did before, ${check.how}. Read how the commits changed the code (git log -p ${tag}..HEAD -- <file>) and how upstream writes the same thing nearby. ${check.never}
 
-Edit only files the fork's commits change (git diff --name-only ${tag} HEAD): an edit to any other file is thrown away. Do not commit or stage anything, and do not install packages, build, lint or run tests. The job folds your edits into those commits and runs lint, typecheck and the tests after you.
+Edit only files the fork's commits change (git diff --name-only ${tag} HEAD): an edit to any other file is thrown away. Do not commit or stage anything, and do not install packages, build, lint, typecheck or run tests. The job folds your edits into those commits and runs lint, typecheck and the tests after you.
 
 The last line of your reply is FIXED, or CANNOT: <one sentence why>.`;
 }
 
-/** The conflict agent's command line for a port's red lint, its tools LINT_AGENT_TOOLS. */
-export function lintAgentArgs({ tag, files, report }) {
+/** The conflict agent's command line for a port's red check, its tools FIX_AGENT_TOOLS. */
+export function fixAgentArgs(ask) {
   return [
     "-p",
-    lintPrompt({ tag, files, report }),
+    fixPrompt(ask),
     "--model",
     AGENT_MODEL,
     "--permission-mode",
     "acceptEdits",
     "--allowedTools",
-    LINT_AGENT_TOOLS,
+    FIX_AGENT_TOOLS,
   ];
 }
 
-/** The conflict agent run once on a port's red lint (headlessAgent). */
-function lintAgent({ tag, files, report, runDir, cwd }) {
-  return headlessAgent(lintAgentArgs({ tag, files, report }), { step: "lint-port", runDir, cwd });
+/** The conflict agent run once on a port's red check (headlessAgent), its log `<step>-port.log`. */
+function fixAgent({ step, tag, files, report, runDir, cwd }) {
+  const args = fixAgentArgs({ step, tag, files, report });
+  return headlessAgent(args, { step: `${step}-port`, runDir, cwd });
 }
 
 /**
@@ -2846,12 +2858,13 @@ export function rebaseOnto({
   const base = git(["rev-parse", `${oldBase}^{commit}`], at);
   const kept = keptRebase(readKeptRebase(cwd), { onto, base, head, drop, ...at });
   let resolvedBy = kept?.resolvedBy ?? null;
-  // The agent's lint fix in the kept port (lintPort) is in whatever is replayed onto it.
-  const lintFixed = kept?.lintFixed ? { lintFixed: true } : {};
+  // The checks the agent fixed in the kept port (fixPort) stay fixed in what is replayed onto it.
+  const fixes = agentFixes(kept);
+  const agentFixed = fixes.length > 0 ? { agentFixed: fixes } : {};
   const record = (source, result) => {
     if (!keep) return false;
     const upTo = drop.filter((sha) => isAncestor(sha, source, at));
-    writeKeptRebase({ onto, base, source, result, drop: upTo, resolvedBy, ...lintFixed }, at);
+    writeKeptRebase({ onto, base, source, result, drop: upTo, resolvedBy, ...agentFixed }, at);
     return true;
   };
   if (kept) {
@@ -2934,7 +2947,8 @@ function keepUpToStop({ start, base, head, record, runDir, cwd }) {
  * over it and every commit keeps its message and author, but for one whose whole change the
  * formatter undoes, which leaves the port; a file the branch leaves alone stays as upstream has it,
  * for the check to judge. Returns HEAD, a new commit when anything was folded. `as` names the
- * rewrite in its step and lines: the formatter's, or the conflict agent's lint fix (lintPort).
+ * rewrite in its step and lines: the formatter's, or the conflict agent's fix of a red check
+ * (fixPort).
  */
 export function formatPort(
   tag,
@@ -3016,7 +3030,7 @@ export function formatPort(
   return git(["rev-parse", "HEAD"], at);
 }
 
-/** How formatPort names the rewrite it folds: the formatter's, or the agent's lint fix (lintPort). */
+/** How formatPort names the rewrite it folds: the formatter's, or the agent's fix of a red `step`. */
 const FORMAT_FOLD = {
   step: "format-port",
   rewrite: "the formatter's rewrite",
@@ -3024,13 +3038,15 @@ const FORMAT_FOLD = {
   tree: "the formatted tree",
   done: "formatted the port",
 };
-const LINT_FOLD = {
-  step: "lint-port",
-  rewrite: "the agent's lint fix",
-  nothing: "is fixed to nothing",
-  tree: "the tree the agent left",
-  done: "fixed the port's lint",
-};
+function fixFold(step) {
+  return {
+    step: `${step}-port`,
+    rewrite: `the agent's ${step} fix`,
+    nothing: "is fixed to nothing",
+    tree: "the tree the agent left",
+    done: `fixed the port's ${step}`,
+  };
+}
 
 /**
  * The files the errors in oxlint's report lie in, as its frames name them (`,-[<file>:<line>:<col>]`
@@ -3049,24 +3065,110 @@ export function lintFiles(report) {
 }
 
 /**
- * A port the rebase wrote onto `tag` whose lint the px box found red (`error`, checkOnSeat's),
- * every error in a file the branch changes on `tag`: the conflict agent gets the report once in the
- * build clone, since such code is on no branch for a commit to fix, and its edits are folded
- * into the last commits that change those files, as formatPort folds the formatter's (ALM-8516).
- * The kept rebase then holds that head and says so (`keep`, as rebaseOnto's; `lintFixed`), so the
- * next run starts from the fix and the release's note tells Tim of it (releaseNotices). Returns
- * the files of the report, for the checks to run again, or null with the port as it
- * was: no port, another step's failure, an error in a file that is upstream's, or an agent whose
- * reply's last line is not FIXED, whose edit adds a disable comment or changes nothing of the port.
+ * The folder of each package of the checkout at `cwd` by its name, the top's own as ".": npm names
+ * the package above a workspace script's output, and tsgo names a file from that folder (typeFiles).
  */
-export function lintPort(
+export function packageDirs(cwd = BUILD) {
+  const named = (dir) => {
+    try {
+      return JSON.parse(readFileSync(path.join(cwd, dir, "package.json"), "utf8")).name;
+    } catch {
+      return null;
+    }
+  };
+  const packages = path.join(cwd, "packages");
+  const under = existsSync(packages) ? readdirSync(packages).map((dir) => `packages/${dir}`) : [];
+  const dirs = [".", ...under].map((dir) => [named(dir), dir]);
+  return new Map(dirs.filter(([name]) => typeof name === "string"));
+}
+
+/**
+ * The files the errors in a typecheck's report lie in, from the repo's top, each once: tsgo names
+ * a file from its package's folder (`<file>(<line>,<col>): error TS<n>`), the package npm's header
+ * above it names (`> <package>@<version> <script>`) and `dirs` places (packageDirs). Null when an
+ * error stands under no package `dirs` knows, as its file is then nobody's to guess.
+ */
+export function typeFiles(report, dirs) {
+  const files = new Set();
+  let dir = null;
+  for (const line of stripVTControlCharacters(report).split("\n")) {
+    const header = /^> (\S+)@\d\S* \S+$/.exec(line)?.[1];
+    if (header) dir = dirs.get(header) ?? null;
+    const named = /^(\S.*?)\(\d+,\d+\): error TS\d+/.exec(line)?.[1];
+    if (named && dir === null) return null;
+    if (named) files.add(path.posix.normalize(`${dir}/${named}`));
+  }
+  return [...files];
+}
+
+/**
+ * The checks whose red in a port's own files goes to the conflict agent (fixPort): how each one's
+ * report names the files its errors lie in (`files`, with the build clone's `cwd`), what an edit
+ * that silences it adds (`silenced`, refused in a fix of any of them), and its words in the agent's
+ * ask (fixPrompt). Typecheck is
+ * one as lint is, since the agent ports where nothing checks its types.
+ */
+const PORT_CHECKS = new Map([
+  [
+    "lint",
+    {
+      files: (report) => lintFiles(report),
+      silenced: /\b(?:oxlint|eslint)-disable/,
+      errors: "lint errors",
+      what: "linter",
+      reads:
+        "whose line numbers are of the files as upstream's formatter leaves them and can be a few lines off here",
+      how: "written as upstream's lint rules ask; .oxlintrc.json holds them, its limits on nesting depth, complexity and length too, so read it and trip no other rule with the fix",
+      never: "Never silence a rule: no disable comment, no change to the lint config.",
+    },
+  ],
+  [
+    "typecheck",
+    {
+      files: (report, cwd) => typeFiles(report, packageDirs(cwd)),
+      silenced: /@ts-(?:ignore|expect-error|nocheck)\b/,
+      errors: "type errors",
+      what: "typecheck",
+      reads:
+        "whose paths start at the folder of the package checked (packages/app for the app) and whose line numbers are of the files as upstream's formatter leaves them and can be a few lines off here",
+      how: "with types that say what the code holds",
+      never:
+        "Never silence the checker: no any, no cast that only hides the error, no @ts-ignore, @ts-expect-error or @ts-nocheck, no change to a tsconfig.",
+    },
+  ],
+]);
+
+/**
+ * The checks whose red the conflict agent fixed in a kept port (fixPort), as its record says:
+ * `agentFixed`, or `lintFixed` in a record this rule's first form wrote, read until that port's
+ * release is out.
+ */
+function agentFixes(kept) {
+  return kept?.agentFixed ?? (kept?.lintFixed ? ["lint"] : []);
+}
+
+/**
+ * A port the rebase wrote onto `tag` with a check red on the px box (`error`, checkOnSeat's; one of
+ * PORT_CHECKS), every error in a file the branch changes on `tag`: the conflict agent gets the
+ * report once in the build clone, since such code is on no branch for a commit to fix, and its
+ * edits are folded into the last commits that change those files, as formatPort folds the
+ * formatter's (ALM-8516). The kept rebase then holds that head and names the check (`keep`, as
+ * rebaseOnto's; `agentFixed`), so the next run starts from the fix and the release's note tells Tim
+ * of it (releaseNotices). Returns the files of the report, for the checks to run again, or null
+ * with the port as it was: no port, another step's failure, an error in a file that is upstream's,
+ * or an agent whose reply's last line is not FIXED, whose edit adds a line that silences the check
+ * or changes nothing of the port.
+ */
+export function fixPort(
   error,
-  { runDir, tag, keep = true, cwd = BUILD, askAgent = lintAgent } = {},
+  { runDir, tag, keep = true, cwd = BUILD, askAgent = fixAgent } = {},
 ) {
-  if (!tag || error?.step !== "lint") return null;
+  const step = error?.step;
+  const check = PORT_CHECKS.get(step);
+  if (!tag || !check) return null;
   const at = { runDir, cwd };
   const report = existsSync(error.logFile ?? "") ? readFileSync(error.logFile, "utf8") : "";
-  const files = lintFiles(report);
+  const files = check.files(report, cwd) ?? [];
   const diff = ["-c", "core.quotePath=false", "diff", "--name-only", "-z", "--no-renames"];
   const port = new Set(
     git([...diff, tag, "HEAD"], at)
@@ -3074,33 +3176,40 @@ export function lintPort(
       .filter(Boolean),
   );
   if (files.length === 0 || !files.every((file) => port.has(file))) return null;
-  log(`  lint is red in the port's ${files.join(", ")}: the conflict agent fixes it once`);
+  log(`  ${step} is red in the port's ${files.join(", ")}: the conflict agent fixes it once`);
   const before = git(["rev-parse", "HEAD"], at);
   const fix = () => {
     // The report's end, where a long one sums up, within what a command line carries.
-    const reply = askAgent({ tag, files, report: report.slice(-40_000), runDir, cwd });
+    const reply = askAgent({ step, tag, files, report: report.slice(-40_000), runDir, cwd });
     const said = reply.stdout.trim().split("\n").at(-1).slice(0, 300);
-    // A rule silenced is no fix, whatever the reply says: the edit goes and the red stands.
-    const edit = run("git", ["diff", "-U0"], { ...at, quiet: true }).stdout;
-    const silenced = /^\+.*\b(?:oxlint|eslint)-disable/m.test(edit);
+    // A check silenced, this one or another, is no fix, whatever the reply says: the edit goes
+    // and the red stands.
+    const added = run("git", ["diff", "-U0"], { ...at, quiet: true }).stdout.split("\n");
+    const marks = [...PORT_CHECKS.values()].map((each) => each.silenced);
+    const silenced = added.some(
+      (line) => line.startsWith("+") && marks.some((mark) => mark.test(line)),
+    );
     if (reply.status === 0 && /^\W*FIXED\W*$/.test(said) && !silenced) return;
     git(["reset", "-q", "--hard"], at);
-    const why = silenced ? "its edit silences a rule with a disable comment" : said;
-    log(`  the conflict agent fixed no lint (exit ${reply.status}): ${why}`);
+    const why = silenced ? "its edit silences a check with a comment" : said;
+    log(`  the conflict agent fixed no ${step} (exit ${reply.status}): ${why}`);
   };
-  const head = formatPort(tag, { ...at, format: fix, as: LINT_FOLD });
+  const head = formatPort(tag, { ...at, format: fix, as: fixFold(step) });
   if (head === before) return null;
   const kept = keep ? readKeptRebase(cwd) : null;
-  if (kept?.result === before) writeKeptRebase({ ...kept, result: head, lintFixed: true }, at);
+  if (kept?.result === before) {
+    const agentFixed = [...new Set([...agentFixes(kept), step])];
+    writeKeptRebase({ ...kept, result: head, agentFixed }, at);
+  }
   return files;
 }
 
 /**
- * Whether the port onto `tag` carries the agent's lint fix, this run's or an earlier one's, as its
- * kept rebase says (lintPort); never in a dry run, which keeps none.
+ * The checks whose red the conflict agent fixed in the port onto `tag`, this run or an earlier one,
+ * as its kept rebase says (fixPort); none in a dry run, which keeps none.
  */
-function keptLintFix(tag, { dryRun }) {
-  return Boolean(tag && !dryRun && readKeptRebase()?.lintFixed);
+function keptFixes(tag, { dryRun }) {
+  return tag && !dryRun ? agentFixes(readKeptRebase()) : [];
 }
 
 function runFormatter({ runDir, cwd, env }) {
@@ -3177,7 +3286,7 @@ function release({
   if (checks || formatOnto) {
     features = checkOnSeat({ runDir, checks, formatOnto, major, features, keep: !options.dryRun });
   }
-  ctx.lintFixed = keptLintFix(formatOnto, options);
+  ctx.agentFixed = keptFixes(formatOnto, options);
   ctx.host = pickBuildHost(runDir);
   let what = "";
   if (gateOnly) what = ", the gate only";
@@ -3298,7 +3407,7 @@ export function keepSigned({ ctx, runDir, job, handover, features }) {
     features,
     superseded: ctx.superseded ?? [],
     resolvedBy: ctx.resolvedBy ?? null,
-    lintFixed: ctx.lintFixed ?? false,
+    agentFixed: ctx.agentFixed ?? [],
     at: now(),
   };
   writeAtomically(KEPT_RECORD, `${JSON.stringify(kept, null, 2)}\n`);
@@ -3356,7 +3465,7 @@ export function resumeKept({ ctx, options, runDir, kept }) {
     host: kept.host,
     superseded: kept.superseded,
     resolvedBy: kept.resolvedBy,
-    lintFixed: kept.lintFixed ?? false,
+    agentFixed: kept.agentFixed ?? [],
   });
   log(`  packing the kept signed ${version} on ${ctx.host}, signed by an earlier run`);
   try {
@@ -3573,7 +3682,7 @@ export function releaseKey(tag) {
  * per attempt. `open` is the releases whose note is an open ask. A failure (`failed`, its
  * failureNotice) rewrites the built release's note and settles an older release's as a report;
  * a published or retired run rewrites each open note as a report that needs nobody, the built
- * release's saying what went out, a resolved conflict and the agent's lint fix (lintPort) included. A `gated` run rewrites only the
+ * release's saying what went out, a resolved conflict and the agent's fix of a red check (fixPort) included. A `gated` run rewrites only the
  * built release's note, as a report that the app stays the published one, and leaves an older
  * release's open. Returns the notices and the releases left open.
  */
@@ -3611,12 +3720,13 @@ export function releaseNotices({ ctx, open = [], failed, gated = false, runDir }
     notices.push(needs ? { ...notice, needs } : notice);
     return { notices, open: [built] };
   }
-  if (open.includes(built) || ctx.resolvedBy || ctx.lintFixed) {
+  const fixes = ctx.agentFixed ?? [];
+  if (open.includes(built) || ctx.resolvedBy || fixes.length > 0) {
     let conflict = ctx.resolvedBy
       ? ` Upstream ${built} conflicted with the fork's commits, and the conflict agent resolved it before every check passed.`
       : "";
-    if (ctx.lintFixed) {
-      conflict += ` Upstream ${built}'s lint refused code in the fork's commits as they stand on it, and the conflict agent fixed it before every check passed.`;
+    if (fixes.length > 0) {
+      conflict += ` Upstream ${built}'s ${fixes.join(" and ")} refused code in the fork's commits as they stand on it, and the conflict agent fixed it before every check passed.`;
     }
     notices.push({
       level: "info",
