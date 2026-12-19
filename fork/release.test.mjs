@@ -41,10 +41,10 @@ import {
   holdForNotary,
   hostLine,
   hostProbe,
-  LINT_AGENT_TOOLS,
-  lintAgentArgs,
+  FIX_AGENT_TOOLS,
+  fixAgentArgs,
+  fixPrompt,
   lintFiles,
-  lintPrompt,
   liveIsOpen,
   maxSeat,
   nextForkNumber,
@@ -74,6 +74,7 @@ import {
   supersededBy,
   TOOLS_PARTS,
   topLevelParts,
+  typeFiles,
   triedExit,
   UPSTREAM_FLAKES,
   flakesOn,
@@ -1223,7 +1224,8 @@ test("a rebase the agent resolved is kept, so the next run ports only the commit
   const kept = readKeptRebase(repo);
   assert.equal(kept.source, rev("fork~1"));
   assert.equal(show(kept.result, first), "the port of a 1\n");
-  // As lintPort marks a port whose lint the agent fixed: the mark stays with what is replayed on it.
+  // As fixPort's first form marked a port whose lint the agent fixed: the mark is read still, and
+  // stays with what is replayed on the port.
   const record = path.join(repo, ".git", "fork-kept-rebase.json");
   writeFileSync(record, `${JSON.stringify({ ...kept, lintFixed: true })}\n`);
 
@@ -1240,7 +1242,7 @@ test("a rebase the agent resolved is kept, so the next run ports only the commit
   assert.equal(kept.result, rev("HEAD~2"));
   const whole = rev("HEAD");
   assert.equal(readKeptRebase(repo).source, rev("fork"));
-  assert.equal(readKeptRebase(repo).lintFixed, true);
+  assert.deepEqual(readKeptRebase(repo).agentFixed, ["lint"]);
 
   // Try 3 on the same branch: the kept rebase is the candidate as it was, with no agent.
   git("checkout", "-q", "fork");
@@ -1256,7 +1258,7 @@ test("a rebase the agent resolved is kept, so the next run ports only the commit
   rebase({ ports });
   assert.equal(agentRuns().length, 5);
   assert.equal(show("HEAD", first), "the port of a 4\n");
-  assert.equal(readKeptRebase(repo).lintFixed, undefined);
+  assert.equal(readKeptRebase(repo).agentFixed, undefined);
 });
 
 test("a rebase that stops on six commits is ported whole in one run", (t) => {
@@ -1921,32 +1923,35 @@ test("a lint report names the files its errors lie in, a warning's file left out
   assert.deepEqual(lintFiles("$ npm run lint\nnpm error code ENOENT\nexit=254\n"), []);
 });
 
-// One signing Mac's lintPort in a child process, whose job folder (PASEO_FORK_ROOT) is the test's
+// One signing Mac's fixPort in a child process, whose job folder (PASEO_FORK_ROOT) is the test's
 // own: its agent writes `edits`, each file's text as the agent would leave it, and answers `reply`.
 const LINT_RUN = `
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-const { lintPort } = await import(process.env.JOB_URL);
+const { fixPort } = await import(process.env.JOB_URL);
 const { cwd, report, edits, reply, step, tag, keep } = JSON.parse(process.env.RUN);
 const logFile = path.join(process.env.PASEO_FORK_ROOT, "lint.log");
 writeFileSync(logFile, report);
 const asked = [];
 const askAgent = (ask) => {
-  asked.push({ tag: ask.tag, files: ask.files, report: ask.report });
+  asked.push({ step: ask.step, tag: ask.tag, files: ask.files, report: ask.report });
   for (const [file, text] of Object.entries(edits)) writeFileSync(path.join(cwd, file), text);
   return { status: 0, stdout: reply };
 };
-const fixed = lintPort({ step, logFile }, { tag, cwd, keep, askAgent });
+const fixed = fixPort({ step, logFile }, { tag, cwd, keep, askAgent });
 process.stdout.write("\\n" + JSON.stringify({ fixed, asked }) + "\\n");
 `;
 
 // A port of two commits on v0.11.4, the first changing a and b and the second a again, with the
-// rebase kept as rebaseOnto keeps it, and `lint`, one run's lintPort on it in LINT_RUN.
+// rebase kept as rebaseOnto keeps it, and `lint`, one run's fixPort on it in LINT_RUN.
 function lintRepo(t) {
   const fixture = formatRepo(t);
   const { repo, write, commit, out } = fixture;
   write(FIRST, "return [...keys];\n");
   write(SECOND, "the fork's b\n");
+  // The packages by whose names a typecheck's report places its files.
+  write("packages/app/package.json", `${JSON.stringify({ name: "@getpaseo/app" })}\n`);
+  write("packages/server/package.json", `${JSON.stringify({ name: "@getpaseo/server" })}\n`);
   commit("feat(app): the fork's a and b");
   write(FIRST, "return [...keys]; // again\n");
   commit("fix(app): the fork's next a");
@@ -1996,7 +2001,7 @@ test("a port's red lint goes to the agent once, its fix folded into the last com
   assert.deepEqual(result.fixed, [FIRST, SECOND]);
   assert.equal(result.asked.length, 1);
   assert.deepEqual(result.asked[0].files, [FIRST, SECOND]);
-  assert.equal(result.asked[0].tag, "v0.11.4");
+  assert.deepEqual([result.asked[0].step, result.asked[0].tag], ["lint", "v0.11.4"]);
   assert.match(result.asked[0].report, /Found 0 warnings and 2 errors\./);
   assert.notEqual(out("rev-parse", "HEAD"), port);
   assert.equal(out("log", "--format=%s %an", "v0.11.4..HEAD"), subjects);
@@ -2008,7 +2013,7 @@ test("a port's red lint goes to the agent once, its fix folded into the last com
   // The next run starts from the fixed port: the kept rebase and its ref hold that head.
   const kept = readKeptRebase(repo);
   assert.equal(kept.result, out("rev-parse", "HEAD"));
-  assert.deepEqual([kept.source, kept.resolvedBy, kept.lintFixed], ["s", "agent", true]);
+  assert.deepEqual([kept.source, kept.resolvedBy, kept.agentFixed], ["s", "agent", ["lint"]]);
   assert.equal(out("rev-parse", "refs/fork/kept-rebase"), kept.result);
   assert.match(
     jobLog(),
@@ -2025,13 +2030,13 @@ test("a red lint the agent may not or does not fix leaves the port as it was", (
     assert.equal(out("rev-parse", "HEAD"), port);
     assert.equal(out("status", "--porcelain"), "");
     assert.equal(readKeptRebase(repo).result, port);
-    assert.equal(readKeptRebase(repo).lintFixed, undefined);
+    assert.equal(readKeptRebase(repo).agentFixed, undefined);
   };
   const edits = { [FIRST]: "return keys; // again\n" };
   // An error in a file that is upstream's is no port's to fix, whatever lies beside it.
   untouched(lint({ report: lintReport(FIRST, "packages/app/src/upstreams.ts"), edits }), 0);
   // Another step's red, a candidate no rebase wrote, and a report that names no file.
-  untouched(lint({ step: "typecheck", edits }), 0);
+  untouched(lint({ step: "app-unit", edits }), 0);
   untouched(lint({ tag: null, edits }), 0);
   untouched(lint({ report: "$ npm run lint\nnpm error code ENOENT\nexit=254\n", edits }), 0);
   // An agent that cannot, its half-made edit thrown away, and one that changed nothing.
@@ -2044,10 +2049,7 @@ test("a red lint the agent may not or does not fix leaves the port as it was", (
     [FIRST]: "// oxlint-disable-next-line oxc/no-map-spread\nreturn [...keys];\n",
   };
   untouched(lint({ reply: "Done.\n**FIXED**", edits: silenced }), 1);
-  assert.match(
-    jobLog(),
-    /fixed no lint \(exit 0\): its edit silences a rule with a disable comment/,
-  );
+  assert.match(jobLog(), /fixed no lint \(exit 0\): its edit silences the check with a comment/);
   // A dry run fixes the port and leaves the kept rebase as it reads it.
   const dry = lint({ keep: false, edits });
   assert.deepEqual(dry.fixed, [FIRST]);
@@ -2055,31 +2057,103 @@ test("a red lint the agent may not or does not fix leaves the port as it was", (
   assert.equal(readKeptRebase(repo).result, port);
 });
 
-// checkOnSeat as SEAT_RUN runs it, its lint fix (lintPort) with an agent that writes `fix` to each
-// file of the report and names its run in `calls`.
-const LINT_SEAT_RUN = `
+// A typecheck's report as the step's log holds it: npm's header for each package, then tsgo's
+// errors in `files`, each named from the folder of `under`.
+const typeReport = (under, ...files) =>
+  [
+    "$ npm run typecheck",
+    "",
+    "> paseo@0.22.0 typecheck",
+    "> npm run typecheck --workspaces --if-present",
+    "",
+    "> @getpaseo/server@0.22.0 typecheck",
+    "> tsgo -p tsconfig.server.typecheck.json --noEmit",
+    "",
+    `> ${under}@0.22.0 typecheck`,
+    "> tsgo --noEmit",
+    "",
+    ...files.flatMap((file) => [
+      `${file}(483,57): error TS2345: Argument of type 'A[]' is not assignable to parameter of type 'readonly B[]'.`,
+      "  Type 'null' is not assignable to type 'string'.",
+    ]),
+    "npm error Lifecycle script `typecheck` failed with error:",
+    "exit=2",
+    "",
+  ].join("\n");
+
+test("a port's red typecheck goes to the agent as its lint does, its files placed by their package", (t) => {
+  const dirs = new Map([
+    ["paseo", "."],
+    ["@getpaseo/app", "packages/app"],
+    ["@getpaseo/server", "packages/server"],
+  ]);
+  const report = typeReport("@getpaseo/app", "src/a.ts", "src/b.ts", "src/a.ts");
+  assert.deepEqual(typeFiles(report, dirs), [FIRST, SECOND]);
+  assert.deepEqual(typeFiles(typeReport("paseo", "fork/release.mjs"), dirs), ["fork/release.mjs"]);
+  assert.deepEqual(typeFiles("$ npm run typecheck\nexit=0\n", dirs), []);
+  // An error under a package nobody placed, or under none, is nobody's file to guess.
+  assert.equal(typeFiles(typeReport("@getpaseo/website", "src/a.ts"), dirs), null);
+  assert.equal(typeFiles("src/a.ts(1,1): error TS2304: Cannot find name 'x'.\n", dirs), null);
+
+  const { repo, out, port, lint, jobLog } = lintRepo(t);
+  const typed = { step: "typecheck", report };
+  // The same file's name under the server's package is upstream's file, no port's to fix.
+  const servers = lint({ ...typed, report: typeReport("@getpaseo/server", "src/a.ts") });
+  assert.deepEqual([servers.fixed, servers.asked.length], [null, 0]);
+  // An error silenced is no fix.
+  const ignored = { [FIRST]: "// @ts-expect-error the port's types\nreturn [...keys]; // again\n" };
+  const silenced = lint({ ...typed, edits: ignored });
+  assert.deepEqual([silenced.fixed, silenced.asked.length], [null, 1]);
+  assert.match(
+    jobLog(),
+    /fixed no typecheck \(exit 0\): its edit silences the check with a comment/,
+  );
+  assert.equal(out("rev-parse", "HEAD"), port);
+  const edits = { [FIRST]: "return keys ?? []; // again\n", [SECOND]: "the fork's b, typed\n" };
+  const result = lint({ ...typed, edits });
+  assert.deepEqual(result.fixed, [FIRST, SECOND]);
+  assert.deepEqual([result.asked[0].step, result.asked[0].files], ["typecheck", [FIRST, SECOND]]);
+  assert.equal(out("show", "HEAD:" + FIRST), "return keys ?? []; // again");
+  assert.equal(out("show", "HEAD~1:" + SECOND), "the fork's b, typed");
+  assert.equal(out("status", "--porcelain"), "");
+  // The kept rebase names each check the agent fixed in the port, a later one beside an earlier.
+  assert.deepEqual(readKeptRebase(repo).agentFixed, ["typecheck"]);
+  const linted = lint({ edits: { [FIRST]: "return keys; // again\n" } });
+  assert.deepEqual(linted.fixed, [FIRST]);
+  assert.deepEqual(readKeptRebase(repo).agentFixed, ["typecheck", "lint"]);
+  assert.match(jobLog(), /typecheck is red in the port's .*a\.ts, .*b\.ts: the conflict agent/);
+  assert.match(jobLog(), /fixed the port's typecheck: /);
+});
+
+// checkOnSeat as SEAT_RUN runs it, its fix of a red check (fixPort) with an agent that writes
+// `fixes`' text for that check to each file of the report and names its run in `calls`.
+const FIX_SEAT_RUN = `
 import { appendFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-const { checkOnSeat, lintPort } = await import(process.env.JOB_URL);
-const { fix, calls, ...run } = JSON.parse(process.env.RUN);
-const askAgent = ({ files, cwd }) => {
-  appendFileSync(calls, files.join(",") + "\\n");
-  for (const file of files) writeFileSync(path.join(cwd, file), fix);
+const { checkOnSeat, fixPort } = await import(process.env.JOB_URL);
+const { fixes, calls, ...run } = JSON.parse(process.env.RUN);
+const askAgent = ({ step, files, cwd }) => {
+  appendFileSync(calls, step + ":" + files.join(",") + "\\n");
+  for (const file of files) writeFileSync(path.join(cwd, file), fixes[step]);
   return { status: 0, stdout: "FIXED" };
 };
-const fixLint = (error, at) => lintPort(error, { ...at, askAgent });
+const fix = (error, at) => fixPort(error, { ...at, askAgent });
 let out;
 try {
-  out = { features: checkOnSeat({ ...run, features: ["the features before the fold"], fixLint }) };
+  out = { features: checkOnSeat({ ...run, features: ["the features before the fold"], fix }) };
 } catch (error) {
   out = { error: error.constructor.name, step: error.step, message: error.message, log: error.logFile };
 }
 process.stdout.write("\\n" + JSON.stringify(out) + "\\n");
 `;
 
-test("a port whose lint is red on the px box is fixed by the agent once and checked again", (t) => {
+test("a port whose lint or typecheck is red on the px box is fixed by the agent, each once, and checked again", (t) => {
   const { repo, git, write, commit } = formatRepo(t);
-  seatScripts(write, { format: "true", lint: "node scripts/lint.mjs" });
+  seatScripts(write, {
+    format: "true",
+    lint: "node scripts/lint.mjs",
+    typecheck: "node scripts/typecheck.mjs",
+  });
   write(
     "scripts/lint.mjs",
     `import { readFileSync } from "node:fs";
@@ -2090,9 +2164,19 @@ if (readFileSync(file, "utf8").includes("[...keys]")) {
 }
 `,
   );
+  write(
+    "scripts/typecheck.mjs",
+    `import { readFileSync } from "node:fs";
+if (readFileSync(${JSON.stringify(FIRST)}, "utf8").includes("null")) {
+  console.log("\\n> @getpaseo/app@0.11.4 typecheck\\n> tsgo --noEmit\\n");
+  console.log("src/a.ts(1,8): error TS2322: Type 'null' is not assignable to type 'string'.");
+  process.exit(2);
+}
+`,
+  );
   commit("upstream's scripts");
   git("tag", "-f", "v0.11.4");
-  write(FIRST, "return [...keys];\n");
+  write(FIRST, "return [...keys] as null;\n");
   commit("feat(app): the fork's a");
   const { runDir, gateSaw, signing, check } = seatFixture(t, repo);
   const calls = path.join(runDir, "..", "agent-calls");
@@ -2101,45 +2185,61 @@ if (readFileSync(file, "utf8").includes("[...keys]")) {
   const candidate = signing("rev-parse", "HEAD");
   // A fix that leaves the lint red is a second red: the run fails at lint, the agent asked once.
   const still = check(
-    { ...run, fix: "return [...keys]; // still\n" },
+    { ...run, fixes: { lint: "return [...keys] as null; // still\n" } },
     "",
     undefined,
-    LINT_SEAT_RUN,
+    FIX_SEAT_RUN,
   );
   assert.deepEqual([still.error, still.step], ["StepFailure", "lint"]);
-  assert.equal(asked(), `${FIRST}\n`);
+  assert.equal(asked(), `lint:${FIRST}\n`);
   assert.equal(existsSync(path.join(runDir, "typecheck.log")), false);
   rmSync(calls);
   signing("checkout", "-q", "-f", "--detach", candidate);
-  const result = check({ ...run, fix: "return keys;\n" }, "", undefined, LINT_SEAT_RUN);
+  // The lint's fix leaves the types red, which is the agent's to fix as well, in the same run.
+  const fixes = { lint: "return keys as null;\n", typecheck: "return keys;\n" };
+  const result = check({ ...run, fixes }, "", undefined, FIX_SEAT_RUN);
   assert.deepEqual(result, { features: ["feat(app): the fork's a"] });
-  assert.equal(asked(), `${FIRST}\n`);
+  assert.equal(asked(), `lint:${FIRST}\ntypecheck:${FIRST}\n`);
   assert.equal(signing("log", "--format=%s", "v0.11.4..HEAD"), "feat(app): the fork's a");
   assert.equal(signing("show", `HEAD:${FIRST}`), "return keys;");
   assert.equal(signing("status", "--porcelain"), "");
-  // The second run checked the fixed port to its end; the red run's seat logs stay beside it.
+  // The last run checked the fixed port to its end; each red run's seat logs stay beside it.
   assert.equal(readFileSync(gateSaw, "utf8"), "return keys;\nupstream's own file\n");
-  assert.ok(existsSync(path.join(runDir, "typecheck.log")));
-  assert.match(readFileSync(path.join(runDir, "lint-red-seat.log"), "utf8"), /^fork-seat-start$/m);
-  assert.ok(existsSync(path.join(runDir, "lint-red-seat-notes.log")));
-  assert.match(readFileSync(path.join(runDir, "lint.log"), "utf8"), /exit=1\n[^]*exit=0\n/);
+  assert.ok(existsSync(path.join(runDir, "app-unit.log")));
+  for (const step of ["lint", "typecheck"]) {
+    const seatLog = readFileSync(path.join(runDir, `${step}-red-seat.log`), "utf8");
+    assert.match(seatLog, /^fork-seat-start$/m);
+    assert.ok(existsSync(path.join(runDir, `${step}-red-seat-notes.log`)));
+    assert.match(readFileSync(path.join(runDir, `${step}.log`), "utf8"), /exit=[12]\n[^]*exit=0\n/);
+  }
 });
 
-test("the agent on a port's red lint may edit and read, never stage, write a new file or silence a rule", () => {
-  const tools = LINT_AGENT_TOOLS.split(",");
+test("the agent on a port's red check may edit and read, never stage, write a new file or silence the check", () => {
+  const tools = FIX_AGENT_TOOLS.split(",");
   assert.ok(tools.includes("Edit"));
   assert.ok(!tools.includes("Write"));
   assert.ok(!tools.some((tool) => /git (add|rm|commit|rebase|reset|checkout)/.test(tool)));
-  const ask = { tag: "v0.22.0", files: [FIRST], report: lintReport(FIRST) };
-  const prompt = lintPrompt(ask);
-  const args = lintAgentArgs(ask);
-  assert.equal(args[args.indexOf("--allowedTools") + 1], LINT_AGENT_TOOLS);
+  const ask = { step: "lint", tag: "v0.22.0", files: [FIRST], report: lintReport(FIRST) };
+  const prompt = fixPrompt(ask);
+  const args = fixAgentArgs(ask);
+  assert.equal(args[args.indexOf("--allowedTools") + 1], FIX_AGENT_TOOLS);
   assert.equal(args[args.indexOf("-p") + 1], prompt);
   assert.match(prompt, /replayed onto upstream's new stable tag v0\.22\.0/);
+  assert.match(prompt, /upstream's linter \(npm run lint\) then failed/);
   assert.match(prompt, /- packages\/app\/src\/a\.ts/);
   assert.match(prompt, /oxc\(no-map-spread\)/);
+  assert.match(prompt, /\.oxlintrc\.json holds them/);
   assert.match(prompt, /no disable comment, no change to the lint config/);
   assert.match(prompt, /The last line of your reply is FIXED, or CANNOT: /);
+  const typed = fixPrompt({
+    ...ask,
+    step: "typecheck",
+    report: typeReport("@getpaseo/app", "src/a.ts"),
+  });
+  assert.match(typed, /You are fixing type errors/);
+  assert.match(typed, /upstream's typecheck \(npm run typecheck\) then failed/);
+  assert.match(typed, /src\/a\.ts\(483,57\): error TS2345/);
+  assert.match(typed, /no @ts-ignore, @ts-expect-error or @ts-nocheck, no change to a tsconfig/);
 });
 
 test("the checks run on the seat's own Node when it is upstream's major, else on one fetched once", (t) => {
@@ -3063,10 +3163,14 @@ test("a newer upstream release settles an older one's note, and a quiet publish 
   assert.equal(resolved.notices.length, 1);
   assert.match(resolved.notices[0].body, /the conflict agent resolved it/);
   assert.doesNotMatch(resolved.notices[0].body, /lint/);
-  // The agent's lint fix alone is told too, as code no commit on the branch wrote.
-  const linted = releaseNotices({ ctx: { ...publish, lintFixed: true }, runDir: "r" });
+  // The agent's fix of a red check alone is told too, as code no commit on the branch wrote.
+  const fixed = { ...publish, agentFixed: ["lint", "typecheck"] };
+  const linted = releaseNotices({ ctx: fixed, runDir: "r" });
   assert.equal(linted.notices.length, 1);
-  assert.match(linted.notices[0].body, /v0\.13\.2's lint refused code in the fork's commits/);
+  assert.match(
+    linted.notices[0].body,
+    /v0\.13\.2's lint and typecheck refused code in the fork's commits/,
+  );
   assert.doesNotMatch(linted.notices[0].body, /conflicted with/);
 });
 
@@ -3121,7 +3225,7 @@ test("a signed app whose package half met a busy host is kept outside its run, f
     host: "almatest@sincoder",
     superseded: [],
     resolvedBy: "agent",
-    lintFixed: true,
+    agentFixed: ["lint"],
   };
   const job = {
     version: ctx.version,
@@ -3150,7 +3254,7 @@ test("a signed app whose package half met a busy host is kept outside its run, f
   assert.equal(seen.kept.head, head);
   assert.deepEqual(seen.kept.job, { ...job, head });
   assert.equal(seen.kept.resolvedBy, "agent");
-  assert.equal(seen.kept.lintFixed, true);
+  assert.deepEqual(seen.kept.agentFixed, ["lint"]);
   assert.deepEqual(seen.kept.features, ["feat(app): the fork's a"]);
   assert.equal(seen.keptRef, head);
   assert.equal(seen.survived, "the signed app\n");
