@@ -3056,8 +3056,8 @@ export function lintFiles(report) {
  * The kept rebase then holds that head and says so (`keep`, as rebaseOnto's; `lintFixed`), so the
  * next run starts from the fix and the release's note tells Tim of it (releaseNotices). Returns
  * the files of the report, for the checks to run again, or null with the port as it
- * was: no port, another step's failure, an error in a file that is upstream's, or an agent that
- * did not answer FIXED or changed nothing of the port.
+ * was: no port, another step's failure, an error in a file that is upstream's, or an agent whose
+ * reply's last line is not FIXED, whose edit adds a disable comment or changes nothing of the port.
  */
 export function lintPort(
   error,
@@ -3079,10 +3079,14 @@ export function lintPort(
   const fix = () => {
     // The report's end, where a long one sums up, within what a command line carries.
     const reply = askAgent({ tag, files, report: report.slice(-40_000), runDir, cwd });
-    if (reply.status === 0 && /FIXED\s*$/.test(reply.stdout)) return;
-    git(["reset", "-q", "--hard"], at);
     const said = reply.stdout.trim().split("\n").at(-1).slice(0, 300);
-    log(`  the conflict agent fixed no lint (exit ${reply.status}): ${said}`);
+    // A rule silenced is no fix, whatever the reply says: the edit goes and the red stands.
+    const edit = run("git", ["diff", "-U0"], { ...at, quiet: true }).stdout;
+    const silenced = /^\+.*\b(?:oxlint|eslint)-disable/m.test(edit);
+    if (reply.status === 0 && /^\W*FIXED\W*$/.test(said) && !silenced) return;
+    git(["reset", "-q", "--hard"], at);
+    const why = silenced ? "its edit silences a rule with a disable comment" : said;
+    log(`  the conflict agent fixed no lint (exit ${reply.status}): ${why}`);
   };
   const head = formatPort(tag, { ...at, format: fix, as: LINT_FOLD });
   if (head === before) return null;

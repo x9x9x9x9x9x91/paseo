@@ -1986,6 +1986,7 @@ test("a port's red lint goes to the agent once, its fix folded into the last com
   const subjects = out("log", "--format=%s %an", "v0.11.4..HEAD");
   const result = lint({
     report: lintReport(FIRST, SECOND),
+    reply: "Both files read as the rule asks.\n**FIXED**",
     edits: {
       [FIRST]: "return keys; // again\n",
       [SECOND]: "the fork's b, as lint asks\n",
@@ -2037,6 +2038,16 @@ test("a red lint the agent may not or does not fix leaves the port as it was", (
   untouched(lint({ reply: "CANNOT: the rule asks for a rewrite of upstream's code", edits }), 1);
   assert.match(jobLog(), /the conflict agent fixed no lint \(exit 0\): CANNOT: the rule asks/);
   untouched(lint({ edits: {} }), 1);
+  // A last line that only ends in the word, and a rule silenced under a FIXED, are no fix.
+  untouched(lint({ reply: "The spread stays, so it is NOT FIXED", edits }), 1);
+  const silenced = {
+    [FIRST]: "// oxlint-disable-next-line oxc/no-map-spread\nreturn [...keys];\n",
+  };
+  untouched(lint({ reply: "Done.\n**FIXED**", edits: silenced }), 1);
+  assert.match(
+    jobLog(),
+    /fixed no lint \(exit 0\): its edit silences a rule with a disable comment/,
+  );
   // A dry run fixes the port and leaves the kept rebase as it reads it.
   const dry = lint({ keep: false, edits });
   assert.deepEqual(dry.fixed, [FIRST]);
