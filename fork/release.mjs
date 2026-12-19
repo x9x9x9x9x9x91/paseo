@@ -229,6 +229,7 @@ export const TOOLS_PARTS = new Set([
   "typeFiles",
   "PORT_CHECKS",
   "agentFixes",
+  "markedLines",
   "fixPort",
   "keptFixes",
   "runFormatter",
@@ -3104,8 +3105,8 @@ export function typeFiles(report, dirs) {
 /**
  * The checks whose red in a port's own files goes to the conflict agent (fixPort): how each one's
  * report names the files its errors lie in (`files`, with the build clone's `cwd`), what an edit
- * that silences it adds (`silenced`, refused in a fix of any of them), and its words in the agent's
- * ask (fixPrompt). Typecheck is
+ * that silences it adds (`silenced`, refused in a fix of any of them when the edit leaves more such
+ * lines than it found), and its words in the agent's ask (fixPrompt). Typecheck is
  * one as lint is, since the agent ports where nothing checks its types.
  */
 const PORT_CHECKS = new Map([
@@ -3148,6 +3149,21 @@ function agentFixes(kept) {
 }
 
 /**
+ * How many lines a `git diff -U0` adds (`sign` "+") or takes away ("-") that match `mark`, its file
+ * headers left out, so an edit to a line that already held a silencing comment counts on both sides.
+ */
+export function markedLines(diff, sign, mark) {
+  let inHunk = false;
+  let count = 0;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) inHunk = false;
+    else if (line.startsWith("@@")) inHunk = true;
+    else if (inHunk && line.startsWith(sign) && mark.test(line)) count += 1;
+  }
+  return count;
+}
+
+/**
  * A port the rebase wrote onto `tag` with a check red on the px box (`error`, checkOnSeat's; one of
  * PORT_CHECKS), every error in a file the branch changes on `tag`: the conflict agent gets the
  * report once in the build clone, since such code is on no branch for a commit to fix, and its
@@ -3156,8 +3172,8 @@ function agentFixes(kept) {
  * rebaseOnto's; `agentFixed`), so the next run starts from the fix and the release's note tells Tim
  * of it (releaseNotices). Returns the files of the report, for the checks to run again, or null
  * with the port as it was: no port, another step's failure, an error in a file that is upstream's,
- * or an agent whose reply's last line is not FIXED, whose edit adds a line that silences the check
- * or changes nothing of the port.
+ * or an agent whose reply's last line is not FIXED, whose edit leaves more lines that silence a
+ * check than it found (markedLines) or changes nothing of the port.
  */
 export function fixPort(
   error,
@@ -3183,11 +3199,10 @@ export function fixPort(
     const reply = askAgent({ step, tag, files, report: report.slice(-40_000), runDir, cwd });
     const said = reply.stdout.trim().split("\n").at(-1).slice(0, 300);
     // A check silenced, this one or another, is no fix, whatever the reply says: the edit goes
-    // and the red stands.
-    const added = run("git", ["diff", "-U0"], { ...at, quiet: true }).stdout.split("\n");
-    const marks = [...PORT_CHECKS.values()].map((each) => each.silenced);
-    const silenced = added.some(
-      (line) => line.startsWith("+") && marks.some((mark) => mark.test(line)),
+    // and the red stands. A line that held its comment before the edit silences nothing new.
+    const edit = run("git", ["diff", "-U0"], { ...at, quiet: true }).stdout;
+    const silenced = [...PORT_CHECKS.values()].some(
+      ({ silenced: mark }) => markedLines(edit, "+", mark) > markedLines(edit, "-", mark),
     );
     if (reply.status === 0 && /^\W*FIXED\W*$/.test(said) && !silenced) return;
     git(["reset", "-q", "--hard"], at);

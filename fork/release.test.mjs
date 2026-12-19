@@ -1948,7 +1948,8 @@ function lintRepo(t) {
   const fixture = formatRepo(t);
   const { repo, write, commit, out } = fixture;
   write(FIRST, "return [...keys];\n");
-  write(SECOND, "the fork's b\n");
+  // b holds a comment that silences a rule, as upstream's own code may: a fix that keeps it is one.
+  write(SECOND, "the fork's b // eslint-disable-line no-console\n");
   // The packages by whose names a typecheck's report places its files.
   write("packages/app/package.json", `${JSON.stringify({ name: "@getpaseo/app" })}\n`);
   write("packages/server/package.json", `${JSON.stringify({ name: "@getpaseo/server" })}\n`);
@@ -1994,7 +1995,7 @@ test("a port's red lint goes to the agent once, its fix folded into the last com
     reply: "Both files read as the rule asks.\n**FIXED**",
     edits: {
       [FIRST]: "return keys; // again\n",
-      [SECOND]: "the fork's b, as lint asks\n",
+      [SECOND]: "the fork's b, as lint asks // eslint-disable-line no-console\n",
       "packages/app/src/upstreams.ts": "upstream's own file, which the agent may not edit\n",
     },
   });
@@ -2008,7 +2009,10 @@ test("a port's red lint goes to the agent once, its fix folded into the last com
   assert.equal(out("status", "--porcelain"), "");
   assert.equal(out("show", "HEAD:" + FIRST), "return keys; // again");
   assert.equal(out("show", "HEAD~1:" + FIRST), "return [...keys];");
-  assert.equal(out("show", "HEAD~1:" + SECOND), "the fork's b, as lint asks");
+  assert.equal(
+    out("show", "HEAD~1:" + SECOND),
+    "the fork's b, as lint asks // eslint-disable-line no-console",
+  );
   assert.equal(out("show", "HEAD:packages/app/src/upstreams.ts"), "upstream's own file");
   // The next run starts from the fixed port: the kept rebase and its ref hold that head.
   const kept = readKeptRebase(repo);
