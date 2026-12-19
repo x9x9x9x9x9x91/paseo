@@ -123,6 +123,7 @@ describe("filling a folder and landing new projects (ALM-5108)", () => {
       repo("substrate"),
       repo("night"),
       { viewKey: "notes", projectKind: "directory" },
+      { viewKey: "kindless", projectKind: null },
       repo("crisis"),
     ]);
     expect(state.folderIdByProjectKey).toEqual({
@@ -146,7 +147,14 @@ describe("filling a folder and landing new projects (ALM-5108)", () => {
     expect(state.knownProjectKeys).toEqual(["0sin-chats", "substrate", "alma"]);
     state = landNewSidebarProjects(
       state,
-      [plain("0sin-chats"), repo("substrate"), repo("alma"), repo("crisis"), plain("new-chats")],
+      [
+        plain("0sin-chats"),
+        repo("substrate"),
+        repo("alma"),
+        repo("crisis"),
+        plain("new-chats"),
+        { viewKey: "kindless", projectKind: null, hosts: [{ serverId: "mac" }] },
+      ],
       ["mac"],
     );
     expect(state.folderIdByProjectKey).toEqual({ alma: "workers", crisis: "workers" });
@@ -156,6 +164,7 @@ describe("filling a folder and landing new projects (ALM-5108)", () => {
       "alma",
       "crisis",
       "new-chats",
+      "kindless",
     ]);
     const again = landNewSidebarProjects(state, [repo("crisis"), plain("new-chats")], ["mac"]);
     expect(again).toBe(state);
