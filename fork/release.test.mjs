@@ -41,6 +41,10 @@ import {
   holdForNotary,
   hostLine,
   hostProbe,
+  LINT_AGENT_TOOLS,
+  lintAgentArgs,
+  lintFiles,
+  lintPrompt,
   liveIsOpen,
   maxSeat,
   nextForkNumber,
@@ -1602,8 +1606,13 @@ function seatFixture(t, repo) {
   const gateSaw = path.join(scratch, "gate-saw");
   const signing = (...args) =>
     spawnSync("git", args, { cwd: path.join(signRoot, "build"), encoding: "utf8" }).stdout.trim();
-  const check = (run, mode = "", jobUrl = new URL("./release.mjs", import.meta.url).href) => {
-    const result = spawnSync(process.execPath, ["--input-type=module", "-e", SEAT_RUN], {
+  const check = (
+    run,
+    mode = "",
+    jobUrl = new URL("./release.mjs", import.meta.url).href,
+    script = SEAT_RUN,
+  ) => {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
       encoding: "utf8",
       env: {
         ...process.env,
@@ -1881,6 +1890,239 @@ test("a candidate whose checks passed is not checked again; its port folds from 
   });
   const otherTree = check(run, "busy");
   assert.equal(otherTree.error, "HostAway");
+});
+
+// oxlint's report of one error in each of `files`, as the lint step's log holds it.
+const lintReport = (...files) =>
+  [
+    "$ npm run lint",
+    ...files.map(
+      (file) =>
+        `  x oxc(no-map-spread): Spreading to modify array elements in \`map\` calls is inefficient\n      ,-[${file}:1:8]\n 1 | return [...keys];\n   :        ^^^^^^^\n   \`----\n  help: use \`push\` instead of spreading\n`,
+    ),
+    `Found 0 warnings and ${files.length} errors.`,
+    "exit=1",
+    "",
+  ].join("\n");
+
+test("a lint report names the files its errors lie in, a warning's file left out", () => {
+  assert.deepEqual(lintFiles(lintReport(FIRST, SECOND, FIRST)), [FIRST, SECOND]);
+  const warned = `  ! eslint(no-console): Unexpected console statement\n   ,-[${SECOND}:3:1]\n   \`----\n`;
+  assert.deepEqual(lintFiles(`${warned}${lintReport(FIRST)}`), [FIRST]);
+  assert.deepEqual(lintFiles(`${lintReport(FIRST)}${warned}`), [FIRST]);
+  // as a terminal that draws boxes prints it
+  const boxed = `\n  \x1b[31m×\x1b[0m oxc(no-map-spread): Spreading\n   ╭─[${SECOND}:9:2]\n 9 │ x\n   ╰────\n`;
+  assert.deepEqual(lintFiles(boxed), [SECOND]);
+  assert.deepEqual(lintFiles("$ npm run lint\nnpm error code ENOENT\nexit=254\n"), []);
+});
+
+// One signing Mac's lintPort in a child process, whose job folder (PASEO_FORK_ROOT) is the test's
+// own: its agent writes `edits`, each file's text as the agent would leave it, and answers `reply`.
+const LINT_RUN = `
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+const { lintPort } = await import(process.env.JOB_URL);
+const { cwd, report, edits, reply, step, tag, keep } = JSON.parse(process.env.RUN);
+const logFile = path.join(process.env.PASEO_FORK_ROOT, "lint.log");
+writeFileSync(logFile, report);
+const asked = [];
+const askAgent = (ask) => {
+  asked.push({ tag: ask.tag, files: ask.files, report: ask.report });
+  for (const [file, text] of Object.entries(edits)) writeFileSync(path.join(cwd, file), text);
+  return { status: 0, stdout: reply };
+};
+const fixed = lintPort({ step, logFile }, { tag, cwd, keep, askAgent });
+process.stdout.write("\\n" + JSON.stringify({ fixed, asked }) + "\\n");
+`;
+
+// A port of two commits on v0.11.4, the first changing a and b and the second a again, with the
+// rebase kept as rebaseOnto keeps it, and `lint`, one run's lintPort on it in LINT_RUN.
+function lintRepo(t) {
+  const fixture = formatRepo(t);
+  const { repo, write, commit, out } = fixture;
+  write(FIRST, "return [...keys];\n");
+  write(SECOND, "the fork's b\n");
+  commit("feat(app): the fork's a and b");
+  write(FIRST, "return [...keys]; // again\n");
+  commit("fix(app): the fork's next a");
+  const port = out("rev-parse", "HEAD");
+  const record = path.join(repo, ".git", "fork-kept-rebase.json");
+  const kept = { onto: "o", base: "b", source: "s", result: port, drop: [], resolvedBy: "agent" };
+  writeFileSync(record, `${JSON.stringify(kept)}\n`);
+  const root = mkdtempSync(path.join(os.tmpdir(), "fork-root-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const lint = (run) => {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", LINT_RUN], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PASEO_FORK_ROOT: root,
+        JOB_URL: new URL("./release.mjs", import.meta.url).href,
+        RUN: JSON.stringify({
+          cwd: repo,
+          report: lintReport(FIRST),
+          edits: {},
+          reply: "FIXED",
+          step: "lint",
+          tag: "v0.11.4",
+          keep: true,
+          ...run,
+        }),
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout.trim().split("\n").at(-1));
+  };
+  return { ...fixture, port, lint, jobLog: () => readFileSync(path.join(root, "job.log"), "utf8") };
+}
+
+test("a port's red lint goes to the agent once, its fix folded into the last commit of each file and kept", (t) => {
+  const { repo, out, port, lint, jobLog } = lintRepo(t);
+  const subjects = out("log", "--format=%s %an", "v0.11.4..HEAD");
+  const result = lint({
+    report: lintReport(FIRST, SECOND),
+    edits: {
+      [FIRST]: "return keys; // again\n",
+      [SECOND]: "the fork's b, as lint asks\n",
+      "packages/app/src/upstreams.ts": "upstream's own file, which the agent may not edit\n",
+    },
+  });
+  assert.deepEqual(result.fixed, [FIRST, SECOND]);
+  assert.equal(result.asked.length, 1);
+  assert.deepEqual(result.asked[0].files, [FIRST, SECOND]);
+  assert.equal(result.asked[0].tag, "v0.11.4");
+  assert.match(result.asked[0].report, /Found 0 warnings and 2 errors\./);
+  assert.notEqual(out("rev-parse", "HEAD"), port);
+  assert.equal(out("log", "--format=%s %an", "v0.11.4..HEAD"), subjects);
+  assert.equal(out("status", "--porcelain"), "");
+  assert.equal(out("show", "HEAD:" + FIRST), "return keys; // again");
+  assert.equal(out("show", "HEAD~1:" + FIRST), "return [...keys];");
+  assert.equal(out("show", "HEAD~1:" + SECOND), "the fork's b, as lint asks");
+  assert.equal(out("show", "HEAD:packages/app/src/upstreams.ts"), "upstream's own file");
+  // The next run starts from the fixed port: the kept rebase and its ref hold that head.
+  const kept = readKeptRebase(repo);
+  assert.equal(kept.result, out("rev-parse", "HEAD"));
+  assert.deepEqual([kept.source, kept.resolvedBy], ["s", "agent"]);
+  assert.equal(out("rev-parse", "refs/fork/kept-rebase"), kept.result);
+  assert.match(
+    jobLog(),
+    /lint is red in the port's .*a\.ts, .*b\.ts: the conflict agent fixes it once/,
+  );
+  assert.match(jobLog(), /fixed the port's lint: /);
+});
+
+test("a red lint the agent may not or does not fix leaves the port as it was", (t) => {
+  const { repo, out, port, lint, jobLog } = lintRepo(t);
+  const untouched = (result, asked) => {
+    assert.equal(result.fixed, null);
+    assert.equal(result.asked.length, asked);
+    assert.equal(out("rev-parse", "HEAD"), port);
+    assert.equal(out("status", "--porcelain"), "");
+    assert.equal(readKeptRebase(repo).result, port);
+  };
+  const edits = { [FIRST]: "return keys; // again\n" };
+  // An error in a file that is upstream's is no port's to fix, whatever lies beside it.
+  untouched(lint({ report: lintReport(FIRST, "packages/app/src/upstreams.ts"), edits }), 0);
+  // Another step's red, a candidate no rebase wrote, and a report that names no file.
+  untouched(lint({ step: "typecheck", edits }), 0);
+  untouched(lint({ tag: null, edits }), 0);
+  untouched(lint({ report: "$ npm run lint\nnpm error code ENOENT\nexit=254\n", edits }), 0);
+  // An agent that cannot, its half-made edit thrown away, and one that changed nothing.
+  untouched(lint({ reply: "CANNOT: the rule asks for a rewrite of upstream's code", edits }), 1);
+  assert.match(jobLog(), /the conflict agent fixed no lint \(exit 0\): CANNOT: the rule asks/);
+  untouched(lint({ edits: {} }), 1);
+  // A dry run fixes the port and leaves the kept rebase as it reads it.
+  const dry = lint({ keep: false, edits });
+  assert.deepEqual(dry.fixed, [FIRST]);
+  assert.notEqual(out("rev-parse", "HEAD"), port);
+  assert.equal(readKeptRebase(repo).result, port);
+});
+
+// checkOnSeat as SEAT_RUN runs it, its lint fix (lintPort) with an agent that writes `fix` to each
+// file of the report and names its run in `calls`.
+const LINT_SEAT_RUN = `
+import { appendFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+const { checkOnSeat, lintPort } = await import(process.env.JOB_URL);
+const { fix, calls, ...run } = JSON.parse(process.env.RUN);
+const askAgent = ({ files, cwd }) => {
+  appendFileSync(calls, files.join(",") + "\\n");
+  for (const file of files) writeFileSync(path.join(cwd, file), fix);
+  return { status: 0, stdout: "FIXED" };
+};
+const fixLint = (error, at) => lintPort(error, { ...at, askAgent });
+let out;
+try {
+  out = { features: checkOnSeat({ ...run, features: ["the features before the fold"], fixLint }) };
+} catch (error) {
+  out = { error: error.constructor.name, step: error.step, message: error.message, log: error.logFile };
+}
+process.stdout.write("\\n" + JSON.stringify(out) + "\\n");
+`;
+
+test("a port whose lint is red on the px box is fixed by the agent once and checked again", (t) => {
+  const { repo, git, write, commit } = formatRepo(t);
+  seatScripts(write, { format: "true", lint: "node scripts/lint.mjs" });
+  write(
+    "scripts/lint.mjs",
+    `import { readFileSync } from "node:fs";
+const file = ${JSON.stringify(FIRST)};
+if (readFileSync(file, "utf8").includes("[...keys]")) {
+  console.log("  x oxc(no-map-spread): Spreading\\n   ,-[" + file + ":1:8]\\n 1 | return [...keys];\\n");
+  process.exit(1);
+}
+`,
+  );
+  commit("upstream's scripts");
+  git("tag", "-f", "v0.11.4");
+  write(FIRST, "return [...keys];\n");
+  commit("feat(app): the fork's a");
+  const { runDir, gateSaw, signing, check } = seatFixture(t, repo);
+  const calls = path.join(runDir, "..", "agent-calls");
+  const asked = () => readFileSync(calls, "utf8");
+  const run = { checks: { specs: [], tag: "v0.11.4" }, formatOnto: "v0.11.4", calls };
+  const candidate = signing("rev-parse", "HEAD");
+  // A fix that leaves the lint red is a second red: the run fails at lint, the agent asked once.
+  const still = check(
+    { ...run, fix: "return [...keys]; // still\n" },
+    "",
+    undefined,
+    LINT_SEAT_RUN,
+  );
+  assert.deepEqual([still.error, still.step], ["StepFailure", "lint"]);
+  assert.equal(asked(), `${FIRST}\n`);
+  assert.equal(existsSync(path.join(runDir, "typecheck.log")), false);
+  rmSync(calls);
+  signing("checkout", "-q", "-f", "--detach", candidate);
+  const result = check({ ...run, fix: "return keys;\n" }, "", undefined, LINT_SEAT_RUN);
+  assert.deepEqual(result, { features: ["feat(app): the fork's a"] });
+  assert.equal(asked(), `${FIRST}\n`);
+  assert.equal(signing("log", "--format=%s", "v0.11.4..HEAD"), "feat(app): the fork's a");
+  assert.equal(signing("show", `HEAD:${FIRST}`), "return keys;");
+  assert.equal(signing("status", "--porcelain"), "");
+  // The second run checked the fixed port to its end; the red run's seat logs stay beside it.
+  assert.equal(readFileSync(gateSaw, "utf8"), "return keys;\nupstream's own file\n");
+  assert.ok(existsSync(path.join(runDir, "typecheck.log")));
+  assert.match(readFileSync(path.join(runDir, "lint-red-seat.log"), "utf8"), /^fork-seat-start$/m);
+  assert.ok(existsSync(path.join(runDir, "lint-red-seat-notes.log")));
+  assert.match(readFileSync(path.join(runDir, "lint.log"), "utf8"), /exit=1\n[^]*exit=0\n/);
+});
+
+test("the agent on a port's red lint may edit and read, never stage, write a new file or silence a rule", () => {
+  const tools = LINT_AGENT_TOOLS.split(",");
+  assert.ok(tools.includes("Edit"));
+  assert.ok(!tools.includes("Write"));
+  assert.ok(!tools.some((tool) => /git (add|rm|commit|rebase|reset|checkout)/.test(tool)));
+  const ask = { tag: "v0.22.0", files: [FIRST], report: lintReport(FIRST) };
+  const prompt = lintPrompt(ask);
+  const args = lintAgentArgs(ask);
+  assert.equal(args[args.indexOf("--allowedTools") + 1], LINT_AGENT_TOOLS);
+  assert.equal(args[args.indexOf("-p") + 1], prompt);
+  assert.match(prompt, /replayed onto upstream's new stable tag v0\.22\.0/);
+  assert.match(prompt, /- packages\/app\/src\/a\.ts/);
+  assert.match(prompt, /oxc\(no-map-spread\)/);
+  assert.match(prompt, /no disable comment, no change to the lint config/);
+  assert.match(prompt, /The last line of your reply is FIXED, or CANNOT: /);
 });
 
 test("the checks run on the seat's own Node when it is upstream's major, else on one fetched once", (t) => {

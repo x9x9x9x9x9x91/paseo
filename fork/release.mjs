@@ -187,6 +187,7 @@ export const TOOLS_PARTS = new Set([
   "installedOn",
   "markInstalled",
   "checkOnSeat",
+  "seatChecks",
   "seatGate",
   "formatOnSeat",
   "seatNode",
@@ -204,7 +205,12 @@ export const TOOLS_PARTS = new Set([
   "unmergedFiles",
   "stageResolved",
   "conflictAgentArgs",
+  "headlessAgent",
   "conflictAgent",
+  "LINT_AGENT_TOOLS",
+  "lintPrompt",
+  "lintAgentArgs",
+  "lintAgent",
   "resolveConflicts",
   "KEPT_REBASE_FILE",
   "KEPT_REBASE_REF",
@@ -216,6 +222,10 @@ export const TOOLS_PARTS = new Set([
   "leaveStoppedRebase",
   "keepUpToStop",
   "formatPort",
+  "FORMAT_FOLD",
+  "LINT_FOLD",
+  "lintFiles",
+  "lintPort",
   "runFormatter",
   "pruneRuns",
   "retireLaunchAgent",
@@ -1846,10 +1856,26 @@ function seatMiss({ ran, seat, took, logFile, notesFile }) {
  * or during the checks) are HostAway: nothing counted, the next hour tries again. No lane-test-seat
  * at its path fails at `seat`. A ship that failed otherwise, a box that had
  * the copy but never started the checks (its install failed) or one that left no result (cut at its
- * cap) fails at `seat`, so a fault there is counted and told. Returns the release's features, read
- * again after a fold.
+ * cap) fails at `seat`, so a fault there is counted and told. A port whose lint is red in its own
+ * files goes to the conflict agent once (`fixLint`, lintPort, with `keep` as rebaseOnto's) and is
+ * checked again from the start, the first run's seat logs kept as `lint-red-*`; a second red fails
+ * the run. Returns the release's features, read again after a fold.
  */
-export function checkOnSeat({ runDir, checks, formatOnto, major, features, seat = SEAT }) {
+export function checkOnSeat({ keep = true, fixLint = lintPort, ...check }) {
+  const { runDir, formatOnto } = check;
+  try {
+    return seatChecks(check);
+  } catch (error) {
+    if (!fixLint(error, { runDir, tag: formatOnto, keep })) throw error;
+  }
+  for (const name of ["seat.log", "seat-notes.log"]) {
+    renameSync(path.join(runDir, name), path.join(runDir, `lint-red-${name}`));
+  }
+  return seatChecks(check);
+}
+
+/** One run of the candidate's checks on a px box, or its kept pass (checkOnSeat). */
+function seatChecks({ runDir, checks, formatOnto, major, features, seat = SEAT }) {
   const at = { runDir };
   const port = formatOnto
     ? git(
@@ -2612,13 +2638,14 @@ export function conflictAgentArgs({ commit, oldBase, newBase, files }) {
   ];
 }
 
-/** The conflict agent run once on one stop, in the signing Mac's own agent config and model proxy. */
-function conflictAgent({ commit, oldBase, newBase, files, runDir }) {
+/** A headless agent run once, in the signing Mac's own agent config and model proxy. */
+function headlessAgent(args, { step, runDir, cwd = BUILD }) {
   const configDir = path.join(ROOT, "agent-config");
   mkdirSync(configDir, { recursive: true });
-  return run("claude", conflictAgentArgs({ commit, oldBase, newBase, files }), {
-    step: "conflict-agent",
+  return run("claude", args, {
+    step,
     runDir,
+    cwd,
     quiet: true,
     timeoutMs: 40 * 60_000,
     env: {
@@ -2628,6 +2655,63 @@ function conflictAgent({ commit, oldBase, newBase, files, runDir }) {
       ANTHROPIC_API_KEY: "",
     },
   });
+}
+
+/** The conflict agent run once on one stop (headlessAgent). */
+function conflictAgent({ commit, oldBase, newBase, files, runDir }) {
+  const args = conflictAgentArgs({ commit, oldBase, newBase, files });
+  return headlessAgent(args, { step: "conflict-agent", runDir });
+}
+
+/**
+ * What the conflict agent may run on a port's red lint (lintPort): reads, edits and git's read
+ * commands. No git add, as the fold takes its edits from the working tree (formatPort), and no
+ * Write, as a lint fix adds no file.
+ */
+export const LINT_AGENT_TOOLS = [
+  "Read",
+  "Edit",
+  "Glob",
+  "Grep",
+  "Bash(git show:*)",
+  "Bash(git log:*)",
+  "Bash(git diff:*)",
+  "Bash(git status:*)",
+].join(",");
+
+export function lintPrompt({ tag, files, report }) {
+  return `You are fixing lint errors in a fork of Paseo (${FORK_REPO}).
+The fork's release branch is upstream's stable tag plus a few commits of its own. They were replayed onto upstream's new stable tag ${tag} (git log ${tag}..HEAD), and upstream's linter (npm run lint) then failed on the result, in files those commits change:
+${files.map((file) => `- ${file}`).join("\n")}
+
+Its report, whose line numbers are of the files as upstream's formatter leaves them and can be a few lines off here:
+
+${report}
+
+Fix every error it names, so the code does what it did before, written as upstream's lint rules ask. Read how the commits changed the code (git log -p ${tag}..HEAD -- <file>) and how upstream writes the same thing nearby. Never silence a rule: no disable comment, no change to the lint config.
+
+Edit only files the fork's commits change (git diff --name-only ${tag} HEAD): an edit to any other file is thrown away. Do not commit or stage anything, and do not install packages, build, lint or run tests. The job folds your edits into those commits and runs lint, typecheck and the tests after you.
+
+The last line of your reply is FIXED, or CANNOT: <one sentence why>.`;
+}
+
+/** The conflict agent's command line for a port's red lint, its tools LINT_AGENT_TOOLS. */
+export function lintAgentArgs({ tag, files, report }) {
+  return [
+    "-p",
+    lintPrompt({ tag, files, report }),
+    "--model",
+    AGENT_MODEL,
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    LINT_AGENT_TOOLS,
+  ];
+}
+
+/** The conflict agent run once on a port's red lint (headlessAgent). */
+function lintAgent({ tag, files, report, runDir, cwd }) {
+  return headlessAgent(lintAgentArgs({ tag, files, report }), { step: "lint-port", runDir, cwd });
 }
 
 /**
@@ -2846,9 +2930,13 @@ function keepUpToStop({ start, base, head, record, runDir, cwd }) {
  * `tag` is folded into the last branch commit that changes that file, so no later commit replays
  * over it and every commit keeps its message and author, but for one whose whole change the
  * formatter undoes, which leaves the port; a file the branch leaves alone stays as upstream has it,
- * for the check to judge. Returns HEAD, a new commit when anything was folded.
+ * for the check to judge. Returns HEAD, a new commit when anything was folded. `as` names the
+ * rewrite in its step and lines: the formatter's, or the conflict agent's lint fix (lintPort).
  */
-export function formatPort(tag, { runDir, cwd = BUILD, env = {}, format = runFormatter } = {}) {
+export function formatPort(
+  tag,
+  { runDir, cwd = BUILD, env = {}, format = runFormatter, as = FORMAT_FOLD } = {},
+) {
   const at = { runDir, cwd };
   // Paths go to git as they are: a bracket or a leading colon is no pattern, and no list is trimmed.
   const literal = { ...at, env: { GIT_LITERAL_PATHSPECS: "1" } };
@@ -2860,7 +2948,7 @@ export function formatPort(tag, { runDir, cwd = BUILD, env = {}, format = runFor
     });
     if (listed.status !== 0) {
       const why = `exit ${listed.status}: ${listed.stderr?.trim() ?? ""}`;
-      throw new StepFailure("format-port", `git ${args.join(" ")}: ${why}`);
+      throw new StepFailure(as.step, `git ${args.join(" ")}: ${why}`);
     }
     return listed.stdout.split("\0").filter(Boolean);
   };
@@ -2894,7 +2982,7 @@ export function formatPort(tag, { runDir, cwd = BUILD, env = {}, format = runFor
   }
   const formatted = git(["rev-parse", "HEAD^{tree}"], at);
   const folding = {
-    step: "format-port",
+    step: as.step,
     ...at,
     quiet: true,
     env: { ...identity, GIT_SEQUENCE_EDITOR: ":", GIT_EDITOR: ":" },
@@ -2906,23 +2994,97 @@ export function formatPort(tag, { runDir, cwd = BUILD, env = {}, format = runFor
     rebaseInProgress(cwd) &&
     run("git", ["diff", "--cached", "--quiet", "HEAD^"], { ...at, quiet: true }).status === 0;
   for (let left = into.size; squash.status !== 0 && left > 0 && emptied(); left--) {
-    log(`  the port's ${git(["log", "-1", "--format=%h %s", "HEAD"], at)} formats to nothing`);
+    log(`  the port's ${git(["log", "-1", "--format=%h %s", "HEAD"], at)} ${as.nothing}`);
     git(["reset", "-q", "--soft", "HEAD^"], at);
     squash = run("git", [...quiet, "rebase", "--continue"], folding);
   }
   if (squash.status !== 0) {
     run("git", ["rebase", "--abort"], { ...at, quiet: true });
     throw new StepFailure(
-      "format-port",
-      `folding the formatter's rewrite of ${ours.join(", ")} into the port failed: ${squash.output}`,
-      runDir ? path.join(runDir, "format-port.log") : null,
+      as.step,
+      `folding ${as.rewrite} of ${ours.join(", ")} into the port failed: ${squash.output}`,
+      runDir ? path.join(runDir, `${as.step}.log`) : null,
     );
   }
   if (git(["rev-parse", "HEAD^{tree}"], at) !== formatted) {
-    throw new StepFailure("format-port", "the folded port is not the formatted tree");
+    throw new StepFailure(as.step, `the folded port is not ${as.tree}`);
   }
-  log(`  formatted the port: ${ours.join(", ")}`);
+  log(`  ${as.done}: ${ours.join(", ")}`);
   return git(["rev-parse", "HEAD"], at);
+}
+
+/** How formatPort names the rewrite it folds: the formatter's, or the agent's lint fix (lintPort). */
+const FORMAT_FOLD = {
+  step: "format-port",
+  rewrite: "the formatter's rewrite",
+  nothing: "formats to nothing",
+  tree: "the formatted tree",
+  done: "formatted the port",
+};
+const LINT_FOLD = {
+  step: "lint-port",
+  rewrite: "the agent's lint fix",
+  nothing: "is fixed to nothing",
+  tree: "the tree the agent left",
+  done: "fixed the port's lint",
+};
+
+/**
+ * The files the errors in oxlint's report lie in, as its frames name them (`,-[<file>:<line>:<col>]`
+ * under an `x` line, a warning's `!` left out), each once.
+ */
+export function lintFiles(report) {
+  const files = new Set();
+  let error = false;
+  for (const line of stripVTControlCharacters(report).split("\n")) {
+    const mark = /^\s*([x×!⚠])\s/.exec(line)?.[1];
+    if (mark) error = mark === "x" || mark === "×";
+    const frame = /^\s*(?:,-|╭─)\[(.+):\d+:\d+\]\s*$/.exec(line)?.[1];
+    if (frame && error) files.add(frame);
+  }
+  return [...files];
+}
+
+/**
+ * A port the rebase wrote onto `tag` whose lint the px box found red (`error`, checkOnSeat's),
+ * every error in a file the branch changes on `tag`: the conflict agent gets the report once in the
+ * build clone, since such code is on no branch for a commit to fix, and its edits are folded
+ * into the last commits that change those files, as formatPort folds the formatter's (ALM-8516).
+ * The kept rebase then holds that head (`keep`, as rebaseOnto's), so the next run starts from the
+ * fix. Returns the files of the report, for the checks to run again, or null with the port as it
+ * was: no port, another step's failure, an error in a file that is upstream's, or an agent that
+ * did not answer FIXED or changed nothing of the port.
+ */
+export function lintPort(
+  error,
+  { runDir, tag, keep = true, cwd = BUILD, askAgent = lintAgent } = {},
+) {
+  if (!tag || error?.step !== "lint") return null;
+  const at = { runDir, cwd };
+  const report = existsSync(error.logFile ?? "") ? readFileSync(error.logFile, "utf8") : "";
+  const files = lintFiles(report);
+  const diff = ["-c", "core.quotePath=false", "diff", "--name-only", "-z", "--no-renames"];
+  const port = new Set(
+    git([...diff, tag, "HEAD"], at)
+      .split("\0")
+      .filter(Boolean),
+  );
+  if (files.length === 0 || !files.every((file) => port.has(file))) return null;
+  log(`  lint is red in the port's ${files.join(", ")}: the conflict agent fixes it once`);
+  const before = git(["rev-parse", "HEAD"], at);
+  const fix = () => {
+    // The report's end, where a long one sums up, within what a command line carries.
+    const reply = askAgent({ tag, files, report: report.slice(-40_000), runDir, cwd });
+    if (reply.status === 0 && /FIXED\s*$/.test(reply.stdout)) return;
+    git(["reset", "-q", "--hard"], at);
+    const said = reply.stdout.trim().split("\n").at(-1).slice(0, 300);
+    log(`  the conflict agent fixed no lint (exit ${reply.status}): ${said}`);
+  };
+  const head = formatPort(tag, { ...at, format: fix, as: LINT_FOLD });
+  if (head === before) return null;
+  const kept = keep ? readKeptRebase(cwd) : null;
+  if (kept?.result === before) writeKeptRebase({ ...kept, result: head }, at);
+  return files;
 }
 
 function runFormatter({ runDir, cwd, env }) {
@@ -2997,7 +3159,7 @@ function release({
   if (refused) throw new NotaryRefused(refused);
   const major = nodeMajor(ctx.latestTag, runDir);
   if (checks || formatOnto) {
-    features = checkOnSeat({ runDir, checks, formatOnto, major, features });
+    features = checkOnSeat({ runDir, checks, formatOnto, major, features, keep: !options.dryRun });
   }
   ctx.host = pickBuildHost(runDir);
   let what = "";
