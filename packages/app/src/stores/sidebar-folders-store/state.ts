@@ -62,10 +62,13 @@ export const EMPTY_SIDEBAR_FOLDERS: SidebarFoldersState = {
   knownServerIds: [],
 };
 
-/** What the landing rules need of a project: a repo goes in, a plain folder stays out. */
+/**
+ * What the landing rules need of a project: a repo goes in, a plain folder stays out, and so does
+ * a project with no kind, which upstream's list types allow since v0.22.0 (ALM-8517).
+ */
 export interface SidebarLandingProject {
   viewKey: string;
-  projectKind: string;
+  projectKind: string | null;
 }
 
 export function normalizeSidebarFolderName(name: string): string {
