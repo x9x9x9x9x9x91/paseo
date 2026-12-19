@@ -3104,7 +3104,8 @@ export function typeFiles(report, dirs) {
 /**
  * The checks whose red in a port's own files goes to the conflict agent (fixPort): how each one's
  * report names the files its errors lie in (`files`, with the build clone's `cwd`), what an edit
- * that silences it adds (`silenced`), and its words in the agent's ask (fixPrompt). Typecheck is
+ * that silences it adds (`silenced`, refused in a fix of any of them), and its words in the agent's
+ * ask (fixPrompt). Typecheck is
  * one as lint is, since the agent ports where nothing checks its types.
  */
 const PORT_CHECKS = new Map([
@@ -3181,12 +3182,16 @@ export function fixPort(
     // The report's end, where a long one sums up, within what a command line carries.
     const reply = askAgent({ step, tag, files, report: report.slice(-40_000), runDir, cwd });
     const said = reply.stdout.trim().split("\n").at(-1).slice(0, 300);
-    // A check silenced is no fix, whatever the reply says: the edit goes and the red stands.
+    // A check silenced, this one or another, is no fix, whatever the reply says: the edit goes
+    // and the red stands.
     const added = run("git", ["diff", "-U0"], { ...at, quiet: true }).stdout.split("\n");
-    const silenced = added.some((line) => line.startsWith("+") && check.silenced.test(line));
+    const marks = [...PORT_CHECKS.values()].map((each) => each.silenced);
+    const silenced = added.some(
+      (line) => line.startsWith("+") && marks.some((mark) => mark.test(line)),
+    );
     if (reply.status === 0 && /^\W*FIXED\W*$/.test(said) && !silenced) return;
     git(["reset", "-q", "--hard"], at);
-    const why = silenced ? "its edit silences the check with a comment" : said;
+    const why = silenced ? "its edit silences a check with a comment" : said;
     log(`  the conflict agent fixed no ${step} (exit ${reply.status}): ${why}`);
   };
   const head = formatPort(tag, { ...at, format: fix, as: fixFold(step) });

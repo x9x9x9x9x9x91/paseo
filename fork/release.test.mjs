@@ -2049,7 +2049,7 @@ test("a red lint the agent may not or does not fix leaves the port as it was", (
     [FIRST]: "// oxlint-disable-next-line oxc/no-map-spread\nreturn [...keys];\n",
   };
   untouched(lint({ reply: "Done.\n**FIXED**", edits: silenced }), 1);
-  assert.match(jobLog(), /fixed no lint \(exit 0\): its edit silences the check with a comment/);
+  assert.match(jobLog(), /fixed no lint \(exit 0\): its edit silences a check with a comment/);
   // A dry run fixes the port and leaves the kept rebase as it reads it.
   const dry = lint({ keep: false, edits });
   assert.deepEqual(dry.fixed, [FIRST]);
@@ -2104,10 +2104,11 @@ test("a port's red typecheck goes to the agent as its lint does, its files place
   const ignored = { [FIRST]: "// @ts-expect-error the port's types\nreturn [...keys]; // again\n" };
   const silenced = lint({ ...typed, edits: ignored });
   assert.deepEqual([silenced.fixed, silenced.asked.length], [null, 1]);
-  assert.match(
-    jobLog(),
-    /fixed no typecheck \(exit 0\): its edit silences the check with a comment/,
-  );
+  assert.match(jobLog(), /fixed no typecheck \(exit 0\): its edit silences a check with a comment/);
+  // Nor is one that silences the other check on its way.
+  const disabled = { [FIRST]: "// oxlint-disable-next-line\nreturn keys ?? []; // again\n" };
+  const crossed = lint({ ...typed, edits: disabled });
+  assert.deepEqual([crossed.fixed, crossed.asked.length], [null, 1]);
   assert.equal(out("rev-parse", "HEAD"), port);
   const edits = { [FIRST]: "return keys ?? []; // again\n", [SECOND]: "the fork's b, typed\n" };
   const result = lint({ ...typed, edits });
