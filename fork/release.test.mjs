@@ -47,6 +47,7 @@ import {
   lintFiles,
   liveIsOpen,
   maxSeat,
+  newMarks,
   nextForkNumber,
   nodeMajorFromWorkflow,
   notaryOutside,
@@ -1923,6 +1924,8 @@ test("a lint report names the files its errors lie in, a warning's file left out
   assert.deepEqual(lintFiles("$ npm run lint\nnpm error code ENOENT\nexit=254\n"), []);
 });
 
+const QUIET = "packages/app/src/quiet.ts";
+
 // One signing Mac's fixPort in a child process, whose job folder (PASEO_FORK_ROOT) is the test's
 // own: its agent writes `edits`, each file's text as the agent would leave it, and answers `reply`.
 const LINT_RUN = `
@@ -1946,9 +1949,14 @@ process.stdout.write("\\n" + JSON.stringify({ fixed, asked }) + "\\n");
 // rebase kept as rebaseOnto keeps it, and `lint`, one run's fixPort on it in LINT_RUN.
 function lintRepo(t) {
   const fixture = formatRepo(t);
-  const { repo, write, commit, out } = fixture;
+  const { repo, git, write, commit, out } = fixture;
+  // A file of upstream's that holds a silencing comment of its own.
+  write(QUIET, "upstream's quiet file // eslint-disable-line no-console\n");
+  commit("upstream's quiet file");
+  git("tag", "-f", "v0.11.4");
   write(FIRST, "return [...keys];\n");
-  write(SECOND, "the fork's b\n");
+  // b holds a comment that silences a rule, as upstream's own code may: a fix that keeps it is one.
+  write(SECOND, "the fork's b // eslint-disable-line no-console\n");
   // The packages by whose names a typecheck's report places its files.
   write("packages/app/package.json", `${JSON.stringify({ name: "@getpaseo/app" })}\n`);
   write("packages/server/package.json", `${JSON.stringify({ name: "@getpaseo/server" })}\n`);
@@ -1994,7 +2002,7 @@ test("a port's red lint goes to the agent once, its fix folded into the last com
     reply: "Both files read as the rule asks.\n**FIXED**",
     edits: {
       [FIRST]: "return keys; // again\n",
-      [SECOND]: "the fork's b, as lint asks\n",
+      [SECOND]: "the fork's b, as lint asks // eslint-disable-line no-console\n",
       "packages/app/src/upstreams.ts": "upstream's own file, which the agent may not edit\n",
     },
   });
@@ -2008,7 +2016,10 @@ test("a port's red lint goes to the agent once, its fix folded into the last com
   assert.equal(out("status", "--porcelain"), "");
   assert.equal(out("show", "HEAD:" + FIRST), "return keys; // again");
   assert.equal(out("show", "HEAD~1:" + FIRST), "return [...keys];");
-  assert.equal(out("show", "HEAD~1:" + SECOND), "the fork's b, as lint asks");
+  assert.equal(
+    out("show", "HEAD~1:" + SECOND),
+    "the fork's b, as lint asks // eslint-disable-line no-console",
+  );
   assert.equal(out("show", "HEAD:packages/app/src/upstreams.ts"), "upstream's own file");
   // The next run starts from the fixed port: the kept rebase and its ref hold that head.
   const kept = readKeptRebase(repo);
@@ -2050,11 +2061,68 @@ test("a red lint the agent may not or does not fix leaves the port as it was", (
   };
   untouched(lint({ reply: "Done.\n**FIXED**", edits: silenced }), 1);
   assert.match(jobLog(), /fixed no lint \(exit 0\): its edit silences a check with a comment/);
+  // Nor is a rule added to the comment b already holds, or that comment traded for a new one.
+  const widened = {
+    [SECOND]: "the fork's b // eslint-disable-line no-console, oxc/no-map-spread\n",
+  };
+  untouched(lint({ edits: widened }), 1);
+  const traded = {
+    [SECOND]: "the fork's b\n",
+    [FIRST]: "// oxlint-disable-next-line oxc/no-map-spread\nreturn [...keys]; // again\n",
+  };
+  untouched(lint({ edits: traded }), 1);
+  // Nor does a comment taken out of upstream's file, an edit the fold puts back, excuse its words
+  // put into the port.
+  const borrowed = {
+    [QUIET]: "upstream's quiet file\n",
+    [FIRST]: "return [...keys]; // again // eslint-disable-line no-console\n",
+  };
+  untouched(lint({ edits: borrowed }), 1);
   // A dry run fixes the port and leaves the kept rebase as it reads it.
   const dry = lint({ keep: false, edits });
   assert.deepEqual(dry.fixed, [FIRST]);
   assert.notEqual(out("rev-parse", "HEAD"), port);
   assert.equal(readKeptRebase(repo).result, port);
+});
+
+test("an edit's new silencing comments are read file by file, by their words, one for one", () => {
+  const mark = /\b(?:oxlint|eslint)-disable/;
+  const file = (name, ...lines) =>
+    [
+      `diff --git a/${name} b/${name}`,
+      "index 1a2b3c4..5d6e7f8 100644",
+      `--- a/${name}`,
+      `+++ b/${name}`,
+      "@@ -3 +3 @@",
+      ...lines,
+    ].join("\n");
+  const kept = file(
+    "a.ts",
+    "-x(); // eslint-disable-line no-console",
+    "+y(); // eslint-disable-line no-console",
+  );
+  assert.deepEqual(newMarks(kept, mark), []);
+  const widened = file(
+    "a.ts",
+    "-x(); // eslint-disable-line a",
+    "+x(); // eslint-disable-line a, b",
+  );
+  assert.deepEqual(newMarks(widened, mark), ["eslint-disable-line a, b"]);
+  // One comment taken away answers for one put in, never two.
+  const twice = file(
+    "a.ts",
+    "-// oxlint-disable-next-line a",
+    "+// oxlint-disable-next-line a",
+    "+// oxlint-disable-next-line a",
+  );
+  assert.deepEqual(newMarks(twice, mark), ["oxlint-disable-next-line a"]);
+  // Another file's removal answers for nothing here.
+  const across = `${file("upstreams.ts", "-// eslint-disable-next-line a")}\n${file("a.ts", "+// eslint-disable-next-line a")}`;
+  assert.deepEqual(newMarks(across, mark), ["eslint-disable-next-line a"]);
+  // A header that names such a file, a line with no newline and a plain edit bring none.
+  const named = file("eslint-disable.ts", "-x();", "+y();", "\\ No newline at end of file");
+  assert.deepEqual(newMarks(named, mark), []);
+  assert.deepEqual(newMarks("", mark), []);
 });
 
 // A typecheck's report as the step's log holds it: npm's header for each package, then tsgo's
