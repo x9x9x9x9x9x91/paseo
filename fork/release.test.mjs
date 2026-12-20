@@ -489,6 +489,12 @@ test("a feed set in the desktop app's code is named, and one left to the build p
     ]),
     [`${caller}:2`, "packages/desktop/src/main.ts:3"],
   );
+  // The feed's own file: its type's member and its guarded call pass, an unguarded call does not.
+  const member = '    setFeedURL(options: { provider: "github"; owner: string }): void;\n';
+  assert.deepEqual(
+    feedSetInCode([{ file: feedFile, text: `${member}${sets}  updater.setFeedURL(NIGHTLY);\n` }]),
+    [`${feedFile}:3`],
+  );
 });
 
 test("the feed step reads the desktop app's source at the head, tests left out", (t) => {

@@ -1539,13 +1539,21 @@ const FEED_FILE = `${DESKTOP_SRC}features/app-update-feed.ts`;
  * fork app then takes upstream's releases in place of its own, as upstream's stock release is
  * newer by semver than the fork build of the same number and the fork's signature admits it
  * (ALM-8539). `configureAppUpdateFeed` in FEED_FILE sets one unless its caller passes `null` for
- * the repository, so a call of it that does not, and a `setFeedURL` anywhere else, is such a place.
+ * the repository, so a call of it that does not, a `setFeedURL` anywhere else, and a second call
+ * of `setFeedURL` in FEED_FILE that no `repository` guards, is such a place.
  */
 export function feedSetInCode(files) {
   const places = [];
   for (const { file, text } of files) {
-    if (file === FEED_FILE) continue;
     text.split("\n").forEach((line, index) => {
+      if (file === FEED_FILE) {
+        // Its one call, behind the caller's `null`; any other there sets a feed whatever is passed.
+        const call = /\.setFeedURL\s*\(/.test(line);
+        if (call && !/^\s*if \(repository\) \w+\.setFeedURL\(/.test(line)) {
+          places.push(`${file}:${index + 1}`);
+        }
+        return;
+      }
       const sets = /\bsetFeedURL\s*\(/.test(line);
       const configures = /\bconfigureAppUpdateFeed\s*\(/.test(line);
       const keepsBuildFeed = /\bconfigureAppUpdateFeed\s*\([^()]*,\s*null\s*\)/.test(line);
