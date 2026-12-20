@@ -171,6 +171,23 @@ describe("checkForAppUpdate", () => {
     consoleError.mockRestore();
   });
 
+  it("leaves the update feed the build wrote into the app", async () => {
+    autoUpdaterMock.setFeedURL.mockClear();
+    autoUpdaterMock.checkForUpdates.mockResolvedValueOnce({
+      isUpdateAvailable: false,
+      updateInfo: { version: "1.2.3" },
+    });
+
+    await checkForAppUpdate({
+      currentVersion: "1.2.3",
+      releaseChannel: "stable",
+      intent: "manual",
+    });
+
+    expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalled();
+    expect(autoUpdaterMock.setFeedURL).not.toHaveBeenCalled();
+  });
+
   it("configures electron-updater autoDownload from checkForAppUpdate options", async () => {
     autoUpdaterMock.checkForUpdates.mockResolvedValueOnce({
       isUpdateAvailable: true,
