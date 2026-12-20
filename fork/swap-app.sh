@@ -20,9 +20,10 @@
 #   refused    no app in /Applications, or the download is not the fork's build of that version
 #   not-opened the moves ended, whichever way, and no app stood open after 2 min of asking
 #   broken     the old app could not be put back: it is in $WORK/old.app, the only end left half
-# A second run while a one-shot runs, or after broken, changes nothing and ends 3.
+# A second run while a one-shot runs, or after broken or a one-shot that died at swapping, changes
+# nothing and ends 3.
 # The old app goes to the Trash, or stays in $WORK/old.app until the next run where the Trash
-# refuses the move. After broken, a hand moves $WORK/old.app back to /Applications and removes
+# refuses the move. After broken or such a swapping, a hand moves $WORK/old.app back to /Applications and removes
 # $STATE. Run it from a file: the one-shot is a copy of the script itself.
 set -u
 
@@ -105,11 +106,14 @@ hand_over() {
     exit 3
   fi
   /bin/launchctl bootout "gui/$(id -u)/$LABEL" > /dev/null 2>&1
-  # The old app's only copy is in $WORK/old.app, which a new run would remove.
-  if [ "$(cat "$STATE" 2> /dev/null)" = broken ]; then
-    echo "swap-app.sh: the last swap ended broken, the old app is in $WORK/old.app" >&2
-    exit 3
-  fi
+  # The old app's only copy may be in $WORK/old.app, which a new run would remove: after broken,
+  # and after a one-shot that died at its moves.
+  case "$(cat "$STATE" 2> /dev/null)" in
+    broken | swapping)
+      echo "swap-app.sh: the last swap ended at its moves, the old app may be in $WORK/old.app" >&2
+      exit 3
+      ;;
+  esac
   if [ ! -d "$APP" ]; then
     say refused
     exit 1
