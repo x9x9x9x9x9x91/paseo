@@ -17,6 +17,9 @@
 #   quit-timeout  the app did not quit in time; the old app is still in place, opened again
 #   restored   a move or the last check failed; the old app is back in place, opened
 #   refused    no app in /Applications, or the download is not the fork's build of that version
+#   not-opened the moves ended, whichever way, and no app stood open after 2 min of asking
+#   broken     the old app could not be put back: it is in $WORK/old.app, the only end left half
+# A second run while a one-shot is loaded changes nothing and ends 3.
 # The old app goes to the Trash. A daemon left running by the app's setting is left alone.
 set -u
 
@@ -35,7 +38,7 @@ team_of() { /usr/bin/codesign -dv "$1" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier
 version_of() {
   /usr/bin/plutil -extract CFBundleShortVersionString raw "$1/Contents/Info.plist" 2> /dev/null
 }
-main_pids() { /usr/bin/pgrep -f "^$MAIN" 2> /dev/null; }
+main_pids() { /usr/bin/pgrep -U "$(id -u)" -f "^$MAIN" 2> /dev/null; }
 # Opens the app and stays until one instance has stood for 5 s, 2 min at most: an app still on
 # its way out takes an open for itself and then goes, leaving none.
 open_app() {
@@ -49,6 +52,10 @@ open_app() {
   done
   return 1
 }
+# The last step of every end: `word` stands only once the app is open.
+finish() {
+  if open_app; then say "$1"; else say not-opened; fi
+}
 leave() { /bin/launchctl bootout "gui/$(id -u)/$LABEL" > /dev/null 2>&1; exit "$1"; }
 
 one_shot() {
@@ -59,8 +66,7 @@ one_shot() {
   for pid in $(main_pids); do kill -TERM "$pid" 2> /dev/null; done
   while [ -n "$(main_pids)" ]; do
     if [ "$waited" -ge "$WAIT" ]; then
-      say quit-timeout
-      open_app
+      finish quit-timeout
       leave 1
     fi
     sleep 1
@@ -69,26 +75,31 @@ one_shot() {
   say swapping
   rm -rf "$WORK/old.app"
   if ! mv "$APP" "$WORK/old.app"; then
-    say restored
-    open_app
+    finish restored
     leave 1
   fi
   if mv "$WORK/new/Paseo.app" "$APP" && [ "$(team_of "$APP")" = "$TEAM" ]; then
     mv "$WORK/old.app" "$HOME/.Trash/Paseo-replaced-$(date +%Y%m%d-%H%M%S).app" 2> /dev/null
-    say "done"
-    open_app
+    finish "done"
     leave 0
   fi
   rm -rf "$APP"
-  mv "$WORK/old.app" "$APP"
-  say restored
-  open_app
+  if [ -e "$APP" ] || ! mv "$WORK/old.app" "$APP"; then
+    say broken
+    leave 1
+  fi
+  finish restored
   leave 1
 }
 
 hand_over() {
   local version="$1" zip="$WORK/new.zip" plist="$WORK/$LABEL.plist"
   mkdir -p "$WORK" || exit 1
+  # Its download and its moves are the loaded one-shot's: a second run would change them under it.
+  if /bin/launchctl print "gui/$(id -u)/$LABEL" > /dev/null 2>&1; then
+    echo "swap-app.sh: a swap is under way" >&2
+    exit 3
+  fi
   if [ ! -d "$APP" ]; then
     say refused
     exit 1
@@ -102,8 +113,9 @@ hand_over() {
   if ! /usr/bin/curl -fsL -o "$zip" \
     "https://github.com/$REPO/releases/download/$version/Paseo-$version-arm64.zip" \
     || ! /usr/bin/ditto -x -k "$zip" "$WORK/new" \
-    || ! /usr/bin/codesign --verify --deep --strict "$WORK/new/Paseo.app" 2> /dev/null \
-    || [ "$(team_of "$WORK/new/Paseo.app")" != "HKM8HFGKC6" ] \
+    || ! /usr/bin/codesign --verify --deep --strict \
+      -R='anchor apple generic and certificate leaf[subject.OU] = "HKM8HFGKC6"' \
+      "$WORK/new/Paseo.app" 2> /dev/null \
     || [ "$(version_of "$WORK/new/Paseo.app")" != "$version" ]; then
     rm -rf "$WORK/new" "$zip"
     say refused
@@ -127,7 +139,6 @@ hand_over() {
   <key>RunAtLoad</key><true/>
 </dict></plist>
 EOF
-  /bin/launchctl bootout "gui/$(id -u)/$LABEL" > /dev/null 2>&1
   say handed
   if ! /bin/launchctl bootstrap "gui/$(id -u)" "$plist"; then
     say refused
