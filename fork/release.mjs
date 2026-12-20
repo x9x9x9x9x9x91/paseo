@@ -1549,9 +1549,13 @@ export function feedSetInCode(files) {
       if (file === FEED_FILE) {
         // Its one call, behind the caller's `null`; any other there sets a feed whatever is passed.
         const call = /\.setFeedURL\s*\(/.test(line);
-        if (call && !/^\s*if \(repository\) \w+\.setFeedURL\(/.test(line)) {
-          places.push(`${file}:${index + 1}`);
-        }
+        const guarded = /^\s*if \(repository\) \w+\.setFeedURL\(/.test(line);
+        // A call of the function from its own file, which its declaration's line is not.
+        const inner =
+          /\bconfigureAppUpdateFeed\s*\(/.test(line) &&
+          !/\bfunction configureAppUpdateFeed\s*\(/.test(line) &&
+          !/\bconfigureAppUpdateFeed\s*\([^()]*,\s*null\s*\)/.test(line);
+        if ((call && !guarded) || inner) places.push(`${file}:${index + 1}`);
         return;
       }
       const sets = /\bsetFeedURL\s*\(/.test(line);

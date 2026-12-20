@@ -495,6 +495,11 @@ test("a feed set in the desktop app's code is named, and one left to the build p
     feedSetInCode([{ file: feedFile, text: `${member}${sets}  updater.setFeedURL(NIGHTLY);\n` }]),
     [`${feedFile}:3`],
   );
+  const declared = "export function configureAppUpdateFeed(\n";
+  const inner = "  configureAppUpdateFeed(updater, channel);\n";
+  assert.deepEqual(feedSetInCode([{ file: feedFile, text: `${declared}${sets}${inner}` }]), [
+    `${feedFile}:3`,
+  ]);
 });
 
 test("the feed step reads the desktop app's source at the head, tests left out", (t) => {
