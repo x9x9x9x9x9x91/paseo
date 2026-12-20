@@ -13,6 +13,10 @@ const REPOSITORY = { owner: "getpaseo", repo: "paseo" } as const;
  *
  * Applies properties in the required order: setting `channel` enables
  * downgrades inside electron-updater, so `allowDowngrade = false` must follow.
+ *
+ * With `repository` null the feed stays the one the build wrote into the app
+ * (`app-update.yml`): a fork build passes it, since a feed set here would have
+ * the fork app take upstream's releases in place of its own (ALM-8539).
  */
 export function configureAppUpdateFeed(
   updater: {
@@ -22,9 +26,10 @@ export function configureAppUpdateFeed(
     allowDowngrade: boolean;
   },
   releaseChannel: AppReleaseChannel,
+  repository: { owner: string; repo: string } | null = REPOSITORY,
 ): void {
   const isNightly = releaseChannel === "nightly";
-  updater.setFeedURL({ provider: "github", ...REPOSITORY });
+  if (repository) updater.setFeedURL({ provider: "github", ...repository });
   updater.allowPrerelease = isNightly;
   // Setting the channel allows downgrades, so turn them off afterwards.
   updater.channel = isNightly ? "nightly" : "latest";
