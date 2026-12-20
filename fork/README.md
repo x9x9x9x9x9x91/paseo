@@ -28,7 +28,7 @@ Semver reads `0.11.4-fork.1` newer than every older upstream release and every e
 
 ## A Mac whose app is stock Paseo
 
-A stock app never takes a fork build by itself (Signing, below), so a Mac whose fork app was replaced by stock Paseo gets the fork back by `swap-app.sh <version>`, run by a chat on that Mac: it downloads that release, checks it is the fork's signed build, and hands the swap to launchd as a one-shot, since the chat dies with the daemon when the app quits. When the app does not quit in time or a move fails, the old app is back in place and opened; one word in `~/Library/Caches/paseo-fork-swap/state` says how far it got (the script's header lists them, ALM-8539).
+A stock app never takes a fork build by itself (Signing, below), so a Mac whose fork app was replaced by stock Paseo gets the fork back by `swap-app.sh <version>`, run by a chat on that Mac: it downloads that release, checks it is the fork's signed build, and hands the swap to launchd as a one-shot, since the chat dies with the daemon when the app quits. When the app does not quit in time or a move fails, the old app is back in place and opened; one word in `~/Library/Caches/paseo-fork-swap/state` says how far it got, `not-opened` and `broken` for the two ends that are not whole (the script's header lists them, ALM-8539).
 
 ## Signing
 

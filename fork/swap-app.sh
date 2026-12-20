@@ -9,8 +9,9 @@
 #   swap-app.sh --one-shot     launchd's part: asks the app to quit, waits a bounded time for it,
 #                              moves the old app aside and the new one in, and opens it.
 #
-# Nothing is left half: when the app does not quit in time or a move fails, the old app is back in
-# place and opened. $STATE holds one word saying how far it got, and no other output is kept:
+# When the app does not quit in time or a move fails, the old app is back in place and opened;
+# the two ends that are not whole say so (not-opened, broken). $STATE holds one word saying how
+# far it got, and no other output is kept:
 #   verified   the download is the fork's build       handed     launchd has the one-shot
 #   quitting   the app was asked to quit              swapping   the app is gone, the moves run
 #   done       the fork app is in place and opened    already    it was the fork's build already
@@ -19,7 +20,7 @@
 #   refused    no app in /Applications, or the download is not the fork's build of that version
 #   not-opened the moves ended, whichever way, and no app stood open after 2 min of asking
 #   broken     the old app could not be put back: it is in $WORK/old.app, the only end left half
-# A second run while a one-shot is loaded changes nothing and ends 3.
+# A second run while a one-shot runs, or after broken, changes nothing and ends 3.
 # The old app goes to the Trash. A daemon left running by the app's setting is left alone.
 set -u
 
@@ -96,8 +97,15 @@ hand_over() {
   local version="$1" zip="$WORK/new.zip" plist="$WORK/$LABEL.plist"
   mkdir -p "$WORK" || exit 1
   # Its download and its moves are the loaded one-shot's: a second run would change them under it.
-  if /bin/launchctl print "gui/$(id -u)/$LABEL" > /dev/null 2>&1; then
+  # A job loaded and not running died before its end, so it is taken out and this run goes on.
+  if /bin/launchctl print "gui/$(id -u)/$LABEL" 2> /dev/null | grep -q "state = running"; then
     echo "swap-app.sh: a swap is under way" >&2
+    exit 3
+  fi
+  /bin/launchctl bootout "gui/$(id -u)/$LABEL" > /dev/null 2>&1
+  # The old app's only copy is in $WORK/old.app, which a new run would remove.
+  if [ "$(cat "$STATE" 2> /dev/null)" = broken ]; then
+    echo "swap-app.sh: the last swap ended broken, the old app is in $WORK/old.app" >&2
     exit 3
   fi
   if [ ! -d "$APP" ]; then
