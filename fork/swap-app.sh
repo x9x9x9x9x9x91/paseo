@@ -21,7 +21,9 @@
 #   not-opened the moves ended, whichever way, and no app stood open after 2 min of asking
 #   broken     the old app could not be put back: it is in $WORK/old.app, the only end left half
 # A second run while a one-shot runs, or after broken, changes nothing and ends 3.
-# The old app goes to the Trash. A daemon left running by the app's setting is left alone.
+# The old app goes to the Trash, or stays in $WORK/old.app until the next run where the Trash
+# refuses the move. After broken, a hand moves $WORK/old.app back to /Applications and removes
+# $STATE. Run it from a file: the one-shot is a copy of the script itself.
 set -u
 
 APP="/Applications/Paseo.app"
@@ -118,7 +120,7 @@ hand_over() {
   fi
   rm -rf "$WORK/new" "$zip"
   mkdir -p "$WORK/new"
-  if ! /usr/bin/curl -fsL -o "$zip" \
+  if ! /usr/bin/curl -fsL --connect-timeout 20 --max-time 900 -o "$zip" \
     "https://github.com/$REPO/releases/download/$version/Paseo-$version-arm64.zip" \
     || ! /usr/bin/ditto -x -k "$zip" "$WORK/new" \
     || ! /usr/bin/codesign --verify --deep --strict \
