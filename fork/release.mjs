@@ -73,6 +73,7 @@ const TOOLS_FILES = new Set([
   "fork/release.test.mjs",
   "fork/install.sh",
   "fork/com.alma.paseo-fork-release.plist",
+  "fork/swap-app.sh",
   "paseo.json",
 ]);
 // The parts of release.mjs that are the job's own: deciding, polling, rebasing, the gate's

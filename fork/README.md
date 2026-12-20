@@ -26,6 +26,10 @@ A fork release is the upstream version plus `-fork.N`: `0.11.4-fork.1`, then `0.
 
 Semver reads `0.11.4-fork.1` newer than every older upstream release and every earlier fork build, so the app updates; the app keeps the stock `latest` channel. The renderer reads its version from `packages/app`, which stays upstream's, so the app/daemon version check compares `0.11.4` with the daemon's `0.11.4`.
 
+## A Mac whose app is stock Paseo
+
+A stock app never takes a fork build by itself (Signing, below), so a Mac whose fork app was replaced by stock Paseo gets the fork back by `swap-app.sh <version>`, run by a chat on that Mac from a file it fetched at a commit of `fork/release` (`https://raw.githubusercontent.com/x9x9x9x9x9x91/paseo/<sha>/fork/swap-app.sh`): it downloads that release, checks it is the fork's signed build, and hands the swap to launchd as a one-shot, since the chat dies with the daemon when the app quits. When the app does not quit in time or a move fails, the old app is back in place and opened; one word in `~/Library/Caches/paseo-fork-swap/state` says how far it got, `not-opened` and `broken` for the two ends that are not whole (the script's header lists them, ALM-8539).
+
 ## Signing
 
 Electron's updater on macOS installs a build only when it satisfies the running app's designated requirement, which by default names the one team that signed the app: a stock app (signed by upstream's team, `99ZMJMKU9Y`) never takes a fork build. The job signs through `sign-mac.cjs`, which gives the fork app a designated requirement naming Paseo's identifier `sh.paseo.desktop` and either team, the fork's `HKM8HFGKC6` or upstream's, so a fork app could take stock Paseo; the helpers inside keep their own requirements. What it takes is still only what its feed offers, and the fork's feed offers fork builds until the handover below. Pinned to the identifier, the requirement admits no other app from either team. The job's verify step refuses a build whose requirement is not this one, and codesign refuses one that does not satisfy its own.
