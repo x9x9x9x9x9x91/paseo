@@ -292,7 +292,8 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
     // Electron's built-in handler would install an older download without checking
     // whether a newer release has superseded it.
     autoUpdater.autoInstallOnAppQuit = false;
-    configureAppUpdateFeed(autoUpdater, input.releaseChannel);
+    // The fork: the feed stays the build's own, see `configureAppUpdateFeed` (ALM-8539).
+    configureAppUpdateFeed(autoUpdater, input.releaseChannel, null);
     autoUpdater.isUserWithinRollout = async (info) => {
       try {
         return await (this.configuration?.shouldAdmitUpdate(info as RuntimeUpdateInfo) ?? true);

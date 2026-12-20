@@ -20,6 +20,7 @@ import {
   browserDropped,
   browserShards,
   buildArgs,
+  checkFeed,
   checkoutCandidate,
   checkScope,
   closedPulls,
@@ -32,6 +33,7 @@ import {
   deliverArgs,
   dropFromTodo,
   failureNotice,
+  feedSetInCode,
   featureSubjects,
   forkOnlySubjects,
   forkVersion,
@@ -317,12 +319,16 @@ test("the fork's own commits are told apart from its features", () => {
   );
 });
 
-test("a fork release changes the app, the build config, the smoke deadline and paseo.json only", () => {
+test("a fork release changes the app, the build config, the smoke deadline, the update feed and paseo.json only", () => {
   assert.deepEqual(
     pathsOutsideScope([
       "packages/app/src/panels/agent-panel.tsx",
       "packages/desktop/electron-builder.yml",
       "packages/desktop/e2e/packaged-app-smoke.js",
+      "packages/desktop/src/features/app-update-feed.ts",
+      "packages/desktop/src/features/auto-updater.ts",
+      "packages/desktop/src/features/auto-updater.test.ts",
+      "packages/desktop/src/features/app-update-service.ts",
       "fork/release.mjs",
       "paseo.json",
       "packages/server/paseo.json",
@@ -336,6 +342,7 @@ test("a fork release changes the app, the build config, the smoke deadline and p
       "package-lock.json",
     ]),
     [
+      "packages/desktop/src/features/app-update-service.ts",
       "packages/server/paseo.json",
       "packages/server/src/server/session.ts",
       "packages/protocol/src/messages.ts",
@@ -454,6 +461,48 @@ test("the scope step names the path a file moved into the app left", (t) => {
   assert.throws(
     () => checkScope("v0.11.5", { cwd: repo }),
     (error) => error.message.endsWith(": packages/server/src/server/session.ts"),
+  );
+});
+
+test("a feed set in the desktop app's code is named, and one left to the build passes", () => {
+  const feedFile = "packages/desktop/src/features/app-update-feed.ts";
+  const caller = "packages/desktop/src/features/auto-updater.ts";
+  const sets = '  if (repository) updater.setFeedURL({ provider: "github", ...repository });\n';
+  const keeps = "    configureAppUpdateFeed(autoUpdater, input.releaseChannel, null);\n";
+  const upstream = "    configureAppUpdateFeed(autoUpdater, input.releaseChannel);\n";
+  assert.deepEqual(
+    feedSetInCode([
+      { file: feedFile, text: sets },
+      {
+        file: caller,
+        text: `import { configureAppUpdateFeed } from "./app-update-feed.js";\n${keeps}`,
+      },
+    ]),
+    [],
+  );
+  // Upstream's own call, as v0.22.0 brought it, and a feed set anywhere but the feed's file.
+  assert.deepEqual(
+    feedSetInCode([
+      { file: feedFile, text: sets },
+      { file: caller, text: `// the updater\n${upstream}` },
+      { file: "packages/desktop/src/main.ts", text: "\n\nautoUpdater.setFeedURL(feed);\n" },
+    ]),
+    [`${caller}:2`, "packages/desktop/src/main.ts:3"],
+  );
+});
+
+test("the feed step reads the desktop app's source at the head, tests left out", (t) => {
+  const { repo, write, commit } = upstreamRepo(t);
+  const features = "packages/desktop/src/features";
+  write(`${features}/auto-updater.ts`, "configureAppUpdateFeed(autoUpdater, channel, null);\n");
+  write(`${features}/app-update-feed.test.ts`, "updater.setFeedURL(options);\n");
+  commit("fork: the feed stays the build's");
+  assert.doesNotThrow(() => checkFeed({ cwd: repo }));
+  write(`${features}/auto-updater.ts`, "configureAppUpdateFeed(autoUpdater, channel);\n");
+  commit("upstream's port");
+  assert.throws(
+    () => checkFeed({ cwd: repo }),
+    (error) => error.message.endsWith(`: ${features}/auto-updater.ts:1`),
   );
 });
 

@@ -50,14 +50,16 @@ const UPSTREAM_TRAILER = "Upstream";
 // The rebase onto the first stable release that carries pull N drops the commit, and Tim is told
 // once, with the commit message's own words on what takes its place.
 const SUPERSEDED_TRAILER = "Superseded-by";
-// A fork release changes the app, the build config, the packaged-app smoke's deadline and
-// paseo.json only. The daemon, the CLI and every other package stay upstream's source of the same
+// A fork release changes the app, the build config, the packaged-app smoke's deadline, the
+// desktop app's update feed and paseo.json only. The daemon, the CLI and every other package stay upstream's source of the same
 // tag, lockfile included. paseo.json's worktree setup is empty, as a fork lane's Paseo worktree is
 // made on the agents' host, which installs and builds nothing (ALM-7835).
 const ALLOWED_PATHS = [
   /^packages\/app\//,
   /^packages\/desktop\/electron-builder\.yml$/,
   /^packages\/desktop\/e2e\/packaged-app-smoke\.js$/,
+  // Where the desktop app sets its update feed in code (checkFeed, ALM-8539).
+  /^packages\/desktop\/src\/features\/(app-update-feed|auto-updater)(\.test)?\.ts$/,
   /^fork\//,
   /^paseo\.json$/,
 ];
@@ -159,6 +161,10 @@ export const TOOLS_PARTS = new Set([
   "gate",
   "branchSpecs",
   "checkScope",
+  "DESKTOP_SRC",
+  "FEED_FILE",
+  "feedSetInCode",
+  "checkFeed",
   "ssh",
   "hostProbe",
   "hostAnswers",
@@ -1521,6 +1527,47 @@ function verifyManifest({ releaseDir, version, runDir }) {
   const stampArgs = ["--release-date", now(), "--rollout-hours", "0", manifestPath];
   run("node", ["scripts/stamp-rollout.mjs", ...stampArgs], { step, runDir });
   run("node", ["scripts/validate-desktop-manifests.mjs", ...stampArgs], { step, runDir });
+}
+
+const DESKTOP_SRC = "packages/desktop/src/";
+const FEED_FILE = `${DESKTOP_SRC}features/app-update-feed.ts`;
+
+/**
+ * The places in the desktop app's source (`files`: path and text, tests left out by the caller)
+ * that set the updater's feed in code, each as `path:line`. The feed is the one the build writes
+ * into the app (app-update.yml, which verifyApp reads): a feed set in code wins over it, and a
+ * fork app then takes upstream's releases in place of its own, as upstream's stock release is
+ * newer by semver than the fork build of the same number and the fork's signature admits it
+ * (ALM-8539). `configureAppUpdateFeed` in FEED_FILE sets one unless its caller passes `null` for
+ * the repository, so a call of it that does not, and a `setFeedURL` anywhere else, is such a place.
+ */
+export function feedSetInCode(files) {
+  const places = [];
+  for (const { file, text } of files) {
+    if (file === FEED_FILE) continue;
+    text.split("\n").forEach((line, index) => {
+      const sets = /\bsetFeedURL\s*\(/.test(line);
+      const configures = /\bconfigureAppUpdateFeed\s*\(/.test(line);
+      const keepsBuildFeed = /\bconfigureAppUpdateFeed\s*\([^()]*,\s*null\s*\)/.test(line);
+      if (sets || (configures && !keepsBuildFeed)) places.push(`${file}:${index + 1}`);
+    });
+  }
+  return places;
+}
+
+/** Fails when the desktop app's source at HEAD sets its update feed in code (feedSetInCode). */
+export function checkFeed({ runDir, cwd = BUILD } = {}) {
+  const files = git(["ls-files", "-z", "--", DESKTOP_SRC], { runDir, cwd })
+    .split("\0")
+    .filter((file) => /\.[cm]?[jt]sx?$/.test(file) && !/\.test\.[cm]?[jt]sx?$/.test(file))
+    .map((file) => ({ file, text: readFileSync(path.join(cwd, file), "utf8") }));
+  const places = feedSetInCode(files);
+  if (places.length > 0) {
+    throw new StepFailure(
+      "feed",
+      `the desktop app sets its update feed in code, so it would update from there and not from the feed its build gives it: ${places.join(", ")}`,
+    );
+  }
 }
 
 /**
@@ -3605,6 +3652,7 @@ function work({ ctx, options, plan, runDir }) {
     return retire({ ctx, options, runDir, reason: `no feature commit left on ${ctx.latestTag}` });
   }
   checkScope(ctx.latestTag, { runDir });
+  checkFeed({ runDir });
   const checks = { specs: branchSpecs(ctx.latestTag, { runDir }), tag: ctx.latestTag };
   // A replay that leaves out a superseded commit makes a new app, whatever the head changed.
   const gateOnly = plan === "gate" && !rebasing;
