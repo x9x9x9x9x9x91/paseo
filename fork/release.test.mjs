@@ -319,7 +319,7 @@ test("the fork's own commits are told apart from its features", () => {
   );
 });
 
-test("a fork release changes the app, the build config, the smoke deadline, the update feed and paseo.json only", () => {
+test("a fork release changes the app, the build config, the smoke deadline, the update feed, the daemon version check and paseo.json only", () => {
   assert.deepEqual(
     pathsOutsideScope([
       "packages/app/src/panels/agent-panel.tsx",
@@ -329,6 +329,9 @@ test("a fork release changes the app, the build config, the smoke deadline, the 
       "packages/desktop/src/features/auto-updater.ts",
       "packages/desktop/src/features/auto-updater.test.ts",
       "packages/desktop/src/features/app-update-service.ts",
+      "packages/desktop/src/daemon/daemon-manager.ts",
+      "packages/desktop/src/daemon/daemon-manager.test.ts",
+      "packages/desktop/src/daemon/runtime-paths.ts",
       "fork/release.mjs",
       "paseo.json",
       "packages/server/paseo.json",
@@ -343,6 +346,7 @@ test("a fork release changes the app, the build config, the smoke deadline, the 
     ]),
     [
       "packages/desktop/src/features/app-update-service.ts",
+      "packages/desktop/src/daemon/runtime-paths.ts",
       "packages/server/paseo.json",
       "packages/server/src/server/session.ts",
       "packages/protocol/src/messages.ts",

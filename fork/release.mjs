@@ -60,6 +60,8 @@ const ALLOWED_PATHS = [
   /^packages\/desktop\/e2e\/packaged-app-smoke\.js$/,
   // Where the desktop app sets its update feed in code (checkFeed, ALM-8539).
   /^packages\/desktop\/src\/features\/(app-update-feed|auto-updater)(\.test)?\.ts$/,
+  // Where the desktop app compares its version, `-fork.N` and all, with the daemon's (ALM-8737).
+  /^packages\/desktop\/src\/daemon\/daemon-manager(\.test)?\.ts$/,
   /^fork\//,
   /^paseo\.json$/,
 ];
