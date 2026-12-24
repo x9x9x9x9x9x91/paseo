@@ -262,9 +262,17 @@ function normalizeVersion(version: string | null): string | null {
   return trimmed.replace(/^v/i, "");
 }
 
+/**
+ * The upstream version a fork build is made from. The fork ships upstream's daemon unchanged, which
+ * reports that version, so with `-fork.N` left on every window start restarts it (ALM-8737).
+ */
+function upstreamVersion(version: string | null): string | null {
+  return normalizeVersion(version)?.replace(/-fork\.\d+$/, "") ?? null;
+}
+
 function shouldRestartForVersion(current: DesktopDaemonStatus): boolean {
   if (!current.desktopManaged) return false;
-  const appVersion = normalizeVersion(resolveDesktopAppVersion());
+  const appVersion = upstreamVersion(resolveDesktopAppVersion());
   const daemonVersion = normalizeVersion(current.version);
   return Boolean(appVersion && daemonVersion && appVersion !== daemonVersion);
 }
