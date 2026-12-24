@@ -848,14 +848,15 @@ test("the build runs on macbook1 by default under the job's own lock, then the p
   assert.ok(hosts.every((host) => !/^(?:[^@]+@)?mini\d/.test(host)));
 });
 
-test("a build host must find Xcode's actool, and a Max seat its Max lock too, or it is passed over", () => {
+test("a build host must find Xcode's actool and its account logged in at the screen, and a Max seat its Max lock too, or it is passed over", () => {
   // A Mac with only the command line tools cannot compile the app's Icon Composer icon, so it is
   // passed over like one that does not answer, never a counted failure at build (ALM-8052).
-  const xcode = `'xcrun' '--find' 'actool' >/dev/null 2>&1`;
-  assert.equal(hostProbe("macbook1@macbook1"), xcode);
-  assert.equal(hostProbe("px1"), xcode);
+  // At the login window the smoke's app opens no window, so that Mac is passed over too (ALM-8747).
+  const builds = `'xcrun' '--find' 'actool' >/dev/null 2>&1 && launchctl print "gui/$(id -u)" >/dev/null 2>&1`;
+  assert.equal(hostProbe("macbook1@macbook1"), builds);
+  assert.equal(hostProbe("px1"), builds);
   for (const host of ["almatest@sincoder", "mini3"]) {
-    assert.equal(hostProbe(host), `${xcode} && 'test' '-x' '.local/bin/ns-with-max-lock'`);
+    assert.equal(hostProbe(host), `${builds} && 'test' '-x' '.local/bin/ns-with-max-lock'`);
   }
   const fake = (bin) =>
     spawnSync("sh", ["-c", hostProbe("macbook1@macbook1")], {
@@ -866,6 +867,15 @@ test("a build host must find Xcode's actool, and a Max seat its Max lock too, or
   try {
     const bin = path.join(dir, "bin");
     mkdirSync(bin);
+    // launchctl as macOS answers: the account's gui domain prints while it is logged in at the
+    // screen, and at the login window it exits 125.
+    const launchctl = (loggedIn) =>
+      writeFileSync(
+        path.join(bin, "launchctl"),
+        `#!/bin/sh\n[ "$*" = "print gui/$(id -u)" ] || exit 64\n${loggedIn ? "exit 0" : "echo 'Could not print domain: 125: Domain does not support specified action' >&2\nexit 125"}\n`,
+        { mode: 0o755 },
+      );
+    launchctl(true);
     // command line tools only: xcrun finds no actool
     writeFileSync(
       path.join(bin, "xcrun"),
@@ -877,6 +887,8 @@ test("a build host must find Xcode's actool, and a Max seat its Max lock too, or
     assert.notEqual(fake(bin).status, 0);
     writeFileSync(path.join(bin, "xcrun"), "#!/bin/sh\necho /x/actool\n");
     assert.equal(fake(bin).status, 0);
+    launchctl(false);
+    assert.equal(fake(bin).status, 125);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -3496,7 +3508,11 @@ const kept = () => ({
 const done = (result) => process.stdout.write("\\n" + JSON.stringify(result) + "\\n");
 `;
 
-function keptRun(t, script, { hosts = "almatest@sincoder", answers = null } = {}) {
+function keptRun(
+  t,
+  script,
+  { hosts = "almatest@sincoder", answers = null, ssh = "", rsync = 1 } = {},
+) {
   const { repo, git } = upstreamRepo(t);
   git("checkout", "-q", "--detach");
   const root = mkdtempSync(path.join(os.tmpdir(), "fork-kept-"));
@@ -3509,11 +3525,11 @@ function keptRun(t, script, { hosts = "almatest@sincoder", answers = null } = {}
   mkdirSync(bin);
   const sshCalls = path.join(root, "ssh-calls");
   writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  // A host named in `answers` answers; every other is away.
+  // A host named in `answers` answers; every other is away, but for what the `ssh` lines answer.
   const answered = answers ? `case "$*" in *' ${answers} '*) exit 0;; esac\n` : "";
-  const sshStub = `#!/bin/sh\necho "$*" >> '${sshCalls}'\n${answered}exit 255\n`;
+  const sshStub = `#!/bin/sh\necho "$*" >> '${sshCalls}'\n${ssh}${answered}exit 255\n`;
   writeFileSync(path.join(bin, "ssh"), sshStub, { mode: 0o755 });
-  writeFileSync(path.join(bin, "rsync"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  writeFileSync(path.join(bin, "rsync"), `#!/bin/sh\nexit ${rsync}\n`, { mode: 0o755 });
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", KEPT_PRELUDE + script], {
     encoding: "utf8",
     env: {
@@ -3630,6 +3646,44 @@ done({ packed, after: kept() });
   assert.equal(kept.packed.threw, "HostAway", JSON.stringify(kept.packed));
   assert.equal(kept.after.record.version, "0.20.1-fork.1");
   assert.doesNotMatch(kept.log, /could not keep/);
+});
+
+test("a smoke that failed on a host whose screen login has ended counts nothing and keeps the signed app; on one still logged in it fails", (t) => {
+  const pack = (step) => `
+const result = { ok: false, step: "${step}", message: "exit 1", log: "${step}.log" };
+writeFileSync(path.join(runDir, "host-result-package.json"), JSON.stringify(result));
+const packed = ended(() =>
+  job.packAndPublish({
+    ctx: { ...ctx },
+    options: {},
+    runDir,
+    owner: "fork",
+    handover: false,
+    features: [],
+    keep,
+  }),
+);
+done({ packed, after: kept() });
+`;
+  // The package half ends 1, its failed step in its result; the probe after it exits `probe`.
+  const host = (probe) => ({
+    ssh: `case "$*" in *--build-host*) exit 1;; *actool*) exit ${probe};; esac\n`,
+    rsync: 0,
+  });
+  const loggedOut = keptRun(t, pack("smoke"), host(125));
+  assert.equal(loggedOut.packed.threw, "HostAway", JSON.stringify(loggedOut.packed));
+  assert.match(loggedOut.packed.message, /almatest@sincoder went away during smoke: exit 1/);
+  assert.equal(loggedOut.after.record.version, "0.20.1-fork.1");
+  assert.equal(loggedOut.after.zip, true);
+  // Still logged in, or a step that needs no screen: the candidate's own failure.
+  for (const [step, probe] of [
+    ["smoke", 0],
+    ["package", 125],
+  ]) {
+    const failed = keptRun(t, pack(step), host(probe));
+    assert.equal(failed.packed.threw, "StepFailure", JSON.stringify(failed.packed));
+    assert.deepEqual(failed.after, GONE);
+  }
 });
 
 test("a kept zip, half copy or ref left with no record goes at a run's start; a whole record stays for its candidate", (t) => {

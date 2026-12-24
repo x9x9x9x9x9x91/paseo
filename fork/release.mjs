@@ -294,8 +294,9 @@ const PROXY_URL = process.env.PASEO_FORK_PROXY_URL ?? "http://127.0.0.1:8318";
 const AGENT_MODEL = "claude-opus-5-5";
 // The test Macs the build runs on, the first that answers: macbook1, the test Mac with no Max seat
 // (ALM-7757), so a half takes no Night lock and waits on no Night run, which held the plain Mac's
-// lock for hours (ALM-8052); then the plain Mac, in its test account, while macbook1 is away
-// (ALM-5418, ALM-7023). Never mini1: it is the machine room, where nothing builds or tests (ALM-4328).
+// lock for hours (ALM-8052); then the plain Mac, in its test account, while macbook1 is
+// passed over (ALM-5418, ALM-7023). Never mini1: it is the machine room, where nothing builds or
+// tests (ALM-4328).
 export const BUILD_HOSTS = (
   process.env.PASEO_FORK_BUILD_HOSTS ?? "macbook1@macbook1 almatest@sincoder"
 )
@@ -781,7 +782,7 @@ class StepFailure extends Error {
   }
 }
 
-/** No build host answered, or the one in use went away or stayed busy: try again next hour. */
+/** No build host passed hostProbe, or the one in use went away or stayed busy: try again next hour. */
 class HostAway extends Error {}
 
 /** The build host's clone is no longer the one that built a kept signed app (resumeKept). */
@@ -1662,12 +1663,14 @@ export function hostLine(host, env, command) {
  * The line that tells a build host from one that cannot build: Xcode's actool, which the app's
  * Icon Composer icon needs (electron-builder's `icon: assets/icon.icon`), so a Mac with only the
  * command line tools is passed over like one that does not answer, never a counted failure at
- * `build` (ALM-8052); on a Max seat its Max lock in place too.
+ * `build` (ALM-8052); the build account logged in at the Mac's screen, on it or switched to the
+ * background, since at the login window the smoke's app opens no window (ALM-8747); on a Max seat
+ * its Max lock in place too.
  */
 export function hostProbe(host) {
   const xcode = shellLine(["xcrun", "--find", "actool"]);
   const lock = maxSeat(host) ? ` && ${shellLine(["test", "-x", HOST_LOCK])}` : "";
-  return `${xcode} >/dev/null 2>&1${lock}`;
+  return `${xcode} >/dev/null 2>&1 && launchctl print "gui/$(id -u)" >/dev/null 2>&1${lock}`;
 }
 
 /** Whether `host` answers over ssh and can build there (hostProbe). */
@@ -1682,8 +1685,9 @@ function hostAnswers(host, runDir) {
 }
 
 /**
- * A transfer to or from the host. When it fails and the host no longer answers, the host went
- * away, which is not the candidate's failure (HostAway); otherwise the failure stands.
+ * A transfer to or from the host, or its smoke's failure. When it fails and the host no longer
+ * answers or can build (hostProbe), the host went away, which is not the candidate's failure
+ * (HostAway); otherwise the failure stands.
  */
 function withHost(host, runDir, body) {
   try {
@@ -1701,8 +1705,8 @@ function pickBuildHost(runDir) {
   for (const host of BUILD_HOSTS) {
     const probe = hostAnswers(host, runDir);
     if (probe.status === 0) return host;
-    const lock = maxSeat(host) ? ", no Max lock" : "";
-    const why = `does not answer or has no Xcode actool${lock}`;
+    const lock = maxSeat(host) ? " or no Max lock" : "";
+    const why = `does not answer or has no Xcode actool or no login at its screen${lock}`;
     log(`  build host ${host} ${why} (exit ${probe.status})`);
   }
   throw new HostAway(`no build host answered (${BUILD_HOSTS.join(", ")})`);
@@ -1766,7 +1770,8 @@ function prepareHost({ host, tag, runDir, job }) {
  * One half of the build on the host, under its Max lock on a Max seat or the job's own lock
  * elsewhere (hostLine), then its run
  * folder fetched back here, logs included, whatever happened. The host's own result says which
- * step failed.
+ * step failed; a smoke that failed on a host whose screen login has ended since is the host gone
+ * away (withHost, ALM-8747).
  */
 function runHostPhase({ host, phase, runDir, timeoutMs }) {
   const runName = path.basename(runDir);
@@ -1808,7 +1813,11 @@ function runHostPhase({ host, phase, runDir, timeoutMs }) {
   if (outcome?.stale) throw new StaleTree(`${outcome.message} (on ${host})`);
   if (outcome) {
     const logFile = outcome.log ? path.join(runDir, outcome.log) : null;
-    throw new StepFailure(outcome.step, `${outcome.message} (on ${host})`, logFile);
+    const failure = new StepFailure(outcome.step, `${outcome.message} (on ${host})`, logFile);
+    if (outcome.step !== "smoke") throw failure;
+    withHost(host, runDir, () => {
+      throw failure;
+    });
   }
   throw new StepFailure(
     step,
@@ -3551,7 +3560,8 @@ export function resumeKept({ ctx, options, runDir, kept }) {
     log(`  the kept signed ${version} waits on ${kept.host} since ${since}: ${none}`);
   }
   if (hostAnswers(kept.host, runDir).status !== 0) {
-    throw new HostAway(`${kept.host}, whose clone built the kept ${version}, does not answer`);
+    const why = "does not answer or cannot build now";
+    throw new HostAway(`${kept.host}, whose clone built the kept ${version}, ${why}`);
   }
   Object.assign(ctx, {
     version,
