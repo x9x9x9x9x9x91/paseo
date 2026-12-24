@@ -16,6 +16,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   paseoHome: "",
+  appVersion: "1.2.3",
   settingsError: null as Error | null,
   settings: {
     releaseChannel: "stable" as "stable" | "nightly",
@@ -40,6 +41,7 @@ const mocks = vi.hoisted(() => ({
     env: {},
   })),
   spawnProcess: vi.fn(),
+  startDaemonInstance: vi.fn(),
   stopDaemonInstance: vi.fn(),
   logInfo: vi.fn(),
   logError: vi.fn(),
@@ -50,7 +52,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("electron", () => ({
   app: {
     getPath: vi.fn(() => mocks.paseoHome),
-    getVersion: vi.fn(() => "1.2.3"),
+    getVersion: vi.fn(() => mocks.appVersion),
     isPackaged: true,
   },
   autoUpdater: undefined,
@@ -74,6 +76,7 @@ vi.mock("electron-log/main", () => ({
 vi.mock("@getpaseo/server/daemon-control", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   spawnProcess: mocks.spawnProcess,
+  startDaemonInstance: mocks.startDaemonInstance,
   stopDaemonInstance: mocks.stopDaemonInstance,
 }));
 
@@ -120,6 +123,7 @@ describe("daemon-manager commands", () => {
     mocks.paseoHome = path.join(fixtureRoot, "home");
     process.env.PASEO_HOME = mocks.paseoHome;
     mocks.appLogPath = path.join(fixtureRoot, "main.log");
+    mocks.appVersion = "1.2.3";
     mocks.settingsError = null;
     mocks.settings = DEFAULT_DESKTOP_SETTINGS;
     mocks.checkForAppUpdate.mockReset();
@@ -129,6 +133,7 @@ describe("daemon-manager commands", () => {
     mocks.createNodeEntrypointInvocation.mockReset();
     mocks.createNodeEntrypointInvocation.mockReturnValue({ command: "node", args: [], env: {} });
     mocks.spawnProcess.mockReset();
+    mocks.startDaemonInstance.mockReset();
     mocks.stopDaemonInstance.mockReset();
     mocks.logInfo.mockReset();
     mocks.logError.mockReset();
@@ -226,6 +231,62 @@ describe("daemon-manager commands", () => {
     expect(older.ownerEndpoint).toBeUndefined();
     expect(older.listen).toBe(instance.listen);
   });
+
+  function runManagedDaemon(daemonVersion: string) {
+    mkdirSync(mocks.paseoHome);
+    const instance = {
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      hostname: hostname(),
+      uid: process.getuid?.() ?? 0,
+      listen: "127.0.0.1:6799",
+      desktopManaged: true,
+    };
+    writeFileSync(path.join(mocks.paseoHome, "paseo.pid"), JSON.stringify(instance));
+    mocks.runExternalCliJsonCommand.mockResolvedValue({
+      ...instance,
+      localDaemon: "running",
+      daemonVersion,
+    });
+    mocks.stopDaemonInstance.mockResolvedValue({
+      action: "stopped",
+      pid: instance.pid,
+      forced: false,
+      usedLifecycleRpc: true,
+    });
+    mocks.startDaemonInstance.mockResolvedValue({ instance, spawned: true });
+  }
+
+  it.each(["0.22.4", "0.22.4-fork.1", "0.22.4-fork.12"])(
+    "leaves a running daemon of the same upstream version alone when app %s starts",
+    async (appVersion) => {
+      mocks.appVersion = appVersion;
+      runManagedDaemon("0.22.4");
+
+      const status = await createDaemonCommandHandlers({
+        outputMute: noopOutputMute,
+      }).start_desktop_daemon();
+
+      expect(status).toMatchObject({ status: "running", version: "0.22.4" });
+      expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
+      expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["0.22.4-fork.1", "0.22.3"],
+    ["0.22.4", "0.22.3"],
+    ["0.22.4-beta.1", "0.22.4"],
+  ])("restarts a running daemon when app %s finds it on %s", async (appVersion, daemonVersion) => {
+    mocks.appVersion = appVersion;
+    runManagedDaemon(daemonVersion);
+
+    await createDaemonCommandHandlers({ outputMute: noopOutputMute }).start_desktop_daemon();
+
+    expect(mocks.stopDaemonInstance).toHaveBeenCalledOnce();
+    expect(mocks.startDaemonInstance).toHaveBeenCalledOnce();
+  });
+
   it("reports an errored daemon when the local daemon state cannot be read", async () => {
     mkdirSync(mocks.paseoHome);
     writeFileSync(path.join(mocks.paseoHome, "paseo.pid"), "garbage");
