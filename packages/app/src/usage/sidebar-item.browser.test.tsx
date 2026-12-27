@@ -50,6 +50,26 @@ const STATE_2: UsageSidebarItemState = {
   sources: [makeSource("88%")],
   complete: true,
 };
+const TONES_STATE: UsageSidebarItemState = {
+  kind: "summary",
+  sources: (["default", "warning", "danger"] as const).map((tone) => ({
+    key: tone,
+    icon: null,
+    tag: null,
+    hasError: false,
+    values: [
+      {
+        key: `${tone}/wk`,
+        label: tone,
+        valueText: "50%",
+        shortLabel: "",
+        compactLabel: "",
+        meter: { percent: 50, tone },
+      },
+    ],
+  })),
+  complete: true,
+};
 const LOADING_STATE: UsageSidebarItemState = { kind: "loading" };
 const ENTRY_STATE: UsageSidebarItemState = { kind: "entry" };
 
@@ -233,6 +253,24 @@ describe("UsageItemButton measurement and hover stability", () => {
     expect(container.querySelector('[data-testid="sidebar-usage-pinned-value"]')).toBeNull();
     expect(container.querySelectorAll('[aria-hidden="true"]').length).toBe(0);
     expect(trigger.parentElement?.children.length).toBe(1);
+  });
+
+  it("fills each meter with its window's own tone, as the Usage window does (ALM-8943)", async () => {
+    const container = mount(
+      <UsageItemButton label="Usage" state={TONES_STATE} errorLabel="Error" onPress={NOOP} />,
+    );
+    const values = () =>
+      Array.from(container.querySelectorAll('[data-testid="sidebar-usage-pinned-value"]'));
+    await expect.poll(() => values().length).toBe(3);
+    // Each value's text follows the slot that holds its meter: slot, track, fill.
+    const fills = values().map(
+      (value) => value.previousElementSibling!.firstElementChild!.firstElementChild!,
+    );
+    expect(fills.map((fill) => getComputedStyle(fill).backgroundColor)).toEqual([
+      "rgb(21, 128, 61)",
+      "rgb(217, 119, 6)",
+      "rgb(185, 28, 28)",
+    ]);
   });
 
   it("renders a pulsing shape skeleton while loading and replaces it without height shift", async () => {
