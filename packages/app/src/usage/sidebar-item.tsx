@@ -728,7 +728,7 @@ const PinnedUsageLine = memo(function PinnedUsageLine({
                       style={[styles.meterSlot, leadStyle]}
                       testID={measuring ? undefined : "sidebar-usage-meter"}
                     >
-                      <UsageMeter percent={meter.percent} tone={meter.tone} quiet />
+                      <UsageMeter percent={meter.percent} tone={meter.tone} />
                     </View>
                   ) : null}
                   <Text
