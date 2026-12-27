@@ -500,7 +500,7 @@ const PinnedUsageLine = memo(function PinnedUsageLine({
                 <Fragment key={value.key}>
                   {meter ? (
                     <View style={[styles.meterSlot, leadStyle]}>
-                      <UsageMeter percent={meter.percent} tone={meter.tone} quiet />
+                      <UsageMeter percent={meter.percent} tone={meter.tone} />
                     </View>
                   ) : null}
                   <Text
