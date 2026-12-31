@@ -428,6 +428,17 @@ describe("UsageItemButton with a source's amounts on their own line (ALM-9025)",
     },
   );
 
+  it("shows the sign and the words of a failed read where there is no amount to keep", async () => {
+    const words = { ...amount("failed", "", "Unable to refresh usage"), label: "OpenRouter" };
+    const failed = summary([makeSource("31%"), { ...OPENROUTER, hasError: true, values: [words] }]);
+    const container = mount(item(failed));
+    await expect.poll(() => texts(container)).toEqual(["31% 5h", "Unable to refresh usage"]);
+    expect(all(container, "sidebar-usage-error")).toHaveLength(1);
+    expect(all(container, "sidebar-usage")[0]!.getAttribute("aria-label")).toBe(
+      "Usage: Claude 5h 31%, OpenRouter, Error",
+    );
+  });
+
   it("shows the amounts alone when no meter is there, and the plain meter's line once they go", async () => {
     const { container, render } = mountRow(<View style={WIDTH_244}>{item(ALONE)}</View>, 260);
     await expect.poll(() => texts(container)).toEqual(AMOUNTS);

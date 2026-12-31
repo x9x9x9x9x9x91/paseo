@@ -258,6 +258,28 @@ function pinnedBalance(
 }
 
 /**
+ * What a source with an amount line shows when its read failed and no earlier one is kept, as after
+ * a start of the daemon: that it failed, where its amounts would stand, so the line never goes
+ * without a word (ALM-9025). Null for any other source, or when the user pinned none of its amounts.
+ */
+function failedAmountLine(
+  entry: UsageReportEntry,
+  pins: UsagePreferences["pins"],
+  t: TFunction,
+): PinnedUsageValue | null {
+  if (entry.report.status !== "error" || !hasAmountLine(entry.sourceId)) return null;
+  if (pins !== null && !pins.some((pin) => pin.sourceId === entry.sourceId)) return null;
+  return {
+    key: `${entry.id}/failed`,
+    label: formatUsageAccountName(entry),
+    valueText: "",
+    shortLabel: t("providerUsage.refreshFailed"),
+    compactLabel: "",
+    meter: null,
+  };
+}
+
+/**
  * The sidebar Usage item's summary: one group per account in card order, each with its pinned
  * windows and then its pinned balances, in its report's order. Accounts turned off or with nothing
  * to show are left out.
@@ -270,7 +292,10 @@ export function resolvePinnedUsage(
   const pins = effectiveUsagePins(preferences, reports);
   const shown = usageReportsOn(reports, preferences).flatMap((entry) => {
     const snapshot = resolveUsageSnapshot(entry);
-    if (!snapshot) return [];
+    if (!snapshot) {
+      const failed = failedAmountLine(entry, preferences.pins, t);
+      return failed ? [{ entry, values: [failed] }] : [];
+    }
     const { sourceId } = entry;
     const pinned = (pin: UsagePin) => pins.some((existing) => sameUsagePin(existing, pin));
     const windows = snapshot.report.windows

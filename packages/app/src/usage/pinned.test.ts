@@ -611,6 +611,25 @@ describe("pinned balances", () => {
     expect(shown([])).toEqual([]);
   });
 
+  it("says on that line that a read failed when no earlier one is kept (ALM-9025)", () => {
+    const failed = (sourceId: string): UsageReportEntry => ({
+      ...report({ sourceId, sourceLabel: "OpenRouter", windows: [] }),
+      report: { status: "error", error: "Could not be read" },
+    });
+    const shown = (sourceId: string, pins: UsagePin[] | null) =>
+      resolvePinnedUsage([failed(sourceId)], preferences(pins)).map((source) => [
+        source.ownLine,
+        source.hasError,
+        source.values.map((value) => value.shortLabel),
+      ]);
+    const said = [[true, true, ["Unable to refresh usage"]]];
+    expect(shown("openrouter-account", null)).toEqual(said);
+    const left = [{ sourceId: "openrouter-account", balanceId: "left" }];
+    expect(shown("openrouter-account", left)).toEqual(said);
+    expect(shown("openrouter-account", [{ sourceId: "codex", windowId: "weekly" }])).toEqual([]);
+    expect(shown("openrouter-host", null)).toEqual([]);
+  });
+
   it("shows a pinned balance after its source's windows, with its amount and no meter", () => {
     const sources = resolvePinnedUsage(
       [claudeWithExtra, codexCredits],

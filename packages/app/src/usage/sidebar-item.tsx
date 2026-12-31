@@ -846,7 +846,9 @@ function PinnedValueText({
       testID={measuring ? undefined : "sidebar-usage-pinned-value"}
     >
       {value.valueText}
-      {suffix === "" ? null : <Text style={styles.valueLabel}>{` ${suffix}`}</Text>}
+      {suffix === "" ? null : (
+        <Text style={styles.valueLabel}>{value.valueText === "" ? suffix : ` ${suffix}`}</Text>
+      )}
     </Text>
   );
 }
