@@ -3,6 +3,7 @@ import {
   assistantMessageBlocks,
   selectAssistantTextRange,
 } from "../support/helpers/assistant-selection";
+import * as composerHelpers from "../support/helpers/composer";
 import {
   openAgentRoute,
   seedMockAgentWorkspace,
@@ -24,6 +25,17 @@ const ASSISTANT_MARKDOWN = [
 
 function composer(page: Page) {
   return page.getByRole("textbox", { name: "Message agent..." });
+}
+
+type ComposerReader = (target: Page) => Promise<string>;
+
+/**
+ * The composer holds exactly `text`. Upstream v0.23's composer is an editor with no input value,
+ * read by that version's own helper; v0.22's is a textarea (ALM-9023).
+ */
+async function expectComposerText(page: Page, text: string): Promise<void> {
+  const read: ComposerReader | undefined = Reflect.get(composerHelpers, "readComposerText");
+  await expect.poll(() => (read ? read(page) : composer(page).inputValue())).toBe(text);
 }
 
 function quoteButton(page: Page) {
@@ -90,17 +102,10 @@ test("quoting a selection puts it and the note into the composer without sending
 
     await expect(noteInput(page)).toHaveCount(0);
     await expect(composer(page)).toBeFocused();
-    await expect(composer(page)).toHaveValue(
-      `Draft start\n\n${quoted(copied)}\n\nFirst line\nsecond line`,
-    );
-    expect(
-      await composer(page).evaluate(
-        (element) =>
-          element instanceof HTMLTextAreaElement &&
-          element.selectionStart === element.value.length &&
-          element.selectionEnd === element.value.length,
-      ),
-    ).toBe(true);
+    await expectComposerText(page, `Draft start\n\n${quoted(copied)}\n\nFirst line\nsecond line`);
+    // The caret stands at the end, so typing goes on from the note.
+    await page.keyboard.type("!");
+    await expectComposerText(page, `Draft start\n\n${quoted(copied)}\n\nFirst line\nsecond line!`);
 
     // An empty note quotes alone and leaves a fresh paragraph to type into.
     await assistantMessageBlocks(page)
@@ -110,13 +115,15 @@ test("quoting a selection puts it and the note into the composer without sending
     await expect(noteInput(page)).toBeFocused();
     await page.keyboard.press("Enter");
 
-    await expect(composer(page)).toHaveValue(
-      `Draft start\n\n${quoted(copied)}\n\nFirst line\nsecond line\n\n> Closing\n\n`,
+    await expectComposerText(
+      page,
+      `Draft start\n\n${quoted(copied)}\n\nFirst line\nsecond line!\n\n> Closing\n\n`,
     );
     await expect(composer(page)).toBeFocused();
 
     // Nothing was sent: the only user message is the one that started the agent.
-    await expect(page.getByText("First line", { exact: false })).toHaveCount(0);
+    await expect(page.getByTestId("user-message")).toHaveCount(1);
+    await expect(page.getByTestId("user-message").filter({ hasText: "First line" })).toHaveCount(0);
   } finally {
     await agent.cleanup();
   }
@@ -149,7 +156,7 @@ test("Enter opens the note box while the button shows, so quoting runs on the ke
 
     await expect(noteInput(page)).toHaveCount(0);
     await expect(composer(page)).toBeFocused();
-    await expect(composer(page)).toHaveValue("> Closing\n\ntyped without the mouse");
+    await expectComposerText(page, "> Closing\n\ntyped without the mouse");
   } finally {
     await agent.cleanup();
   }
@@ -182,7 +189,7 @@ test("Enter stays with the composer and a focused button while the Quote button 
     await page.keyboard.press("Enter");
 
     await expect(noteInput(page)).toHaveCount(0);
-    await expect(composer(page)).toHaveValue("");
+    await expectComposerText(page, "");
     await expect(
       page.getByTestId("user-message").filter({ hasText: "Sent with Enter" }),
     ).toBeVisible();
@@ -209,7 +216,7 @@ test("holding Enter in the note box adds the quote and sends nothing until the k
       await page.keyboard.down("Enter");
     }
     await page.keyboard.up("Enter");
-    await expect(composer(page)).toHaveValue("Draft start\n\n> Closing paragraph.\n\nheld note");
+    await expectComposerText(page, "Draft start\n\n> Closing paragraph.\n\nheld note");
 
     // Released, Enter sends again, and the draft goes out whole as one message.
     await page.keyboard.type(" and more");
@@ -218,7 +225,7 @@ test("holding Enter in the note box adds the quote and sends nothing until the k
       page.getByTestId("user-message").filter({ hasText: "held note and more" }),
     ).toBeVisible();
     await expect(page.getByTestId("user-message").filter({ hasText: "held note" })).toHaveCount(1);
-    await expect(composer(page)).toHaveValue("");
+    await expectComposerText(page, "");
   } finally {
     await agent.cleanup();
   }
@@ -256,7 +263,7 @@ test("Escape closes the note box and keeps the selection, then dismisses the but
     await page.keyboard.press("Escape");
     await expect(quoteButton(page)).toHaveCount(0);
     expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("First point");
-    await expect(composer(page)).toHaveValue("");
+    await expectComposerText(page, "");
   } finally {
     await agent.cleanup();
   }
@@ -296,7 +303,7 @@ test("quoting works while the message is still streaming", async ({ page }) => {
     await page.keyboard.type("noted mid-stream");
     await page.keyboard.press("Enter");
 
-    await expect(composer(page)).toHaveValue("> Early passage to quote.\n\nnoted mid-stream");
+    await expectComposerText(page, "> Early passage to quote.\n\nnoted mid-stream");
     await expect(page.getByText("stream-end-sentinel")).toHaveCount(0);
     await agent.client.waitForFinish(agent.agentId, 60_000);
   } finally {
