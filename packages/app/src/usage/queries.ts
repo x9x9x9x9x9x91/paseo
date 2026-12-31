@@ -9,7 +9,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
-import { useHostQuery, type HostQueryInput } from "@/data/host-query";
+import { useHostQueries, useHostQuery, type HostQueryInput } from "@/data/host-query";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -20,7 +20,7 @@ import {
   useHosts,
 } from "@/runtime/host-runtime";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
-import { useUsageSetting } from "./setting";
+import { useUsageSetting, useUsageSettings } from "./setting";
 import { usageCopy } from "./copy";
 import {
   acknowledgeDeferredRefresh,
@@ -323,6 +323,48 @@ export function useUsageHostReports({ serverId, shouldPoll = false }: UsageHostR
     reports: query.data ?? NO_REPORTS,
     settled: !isConnected || query.dataUpdatedAt > 0 || query.errorUpdatedAt > 0,
   };
+}
+
+/**
+ * The report lists of several hosts, read only to choose the one to show; the chosen host is then
+ * read by `useUsageHostReports`, which adds its live updates. A host with usage off is not asked;
+ * a host that is away keeps its last list and counts as settled.
+ */
+export function useUsageReportLists(input: {
+  serverIds: readonly string[];
+  shouldPoll: boolean;
+}): { serverId: string; reports: UsageReportEntry[]; settled: boolean }[] {
+  const { serverIds, shouldPoll } = input;
+  const queryClient = useQueryClient();
+  const settings = useUsageSettings(serverIds);
+  const statuses = useHostRuntimeConnectionStatuses(serverIds);
+  const queries = useHostQueries<UsageReportEntry[]>(
+    serverIds.map((serverId, index) => ({
+      serverId,
+      enabled: settings[index] === "on",
+      queryKey: usageReportsQueryKey(serverId),
+      read: (client) => listReports(client, queryClient, serverId),
+      dataShape: "value",
+      staleTimeMs: REPORTS_STALE_TIME_MS,
+      // Kept while another host is shown, so coming back to a host with nothing pinned, however
+      // late, chooses at once instead of dropping the summary for a placeholder (ALM-9023).
+      gcTime: Infinity,
+      refetchOnMount: true,
+      refetchInterval: shouldPoll ? pollDelay : false,
+    })),
+  );
+  return serverIds.map((serverId, index) => {
+    const query = queries[index];
+    if (settings[index] !== "on" || !query) {
+      return { serverId, reports: NO_REPORTS, settled: settings[index] === "off" };
+    }
+    return {
+      serverId,
+      reports: query.data ?? NO_REPORTS,
+      settled:
+        statuses.get(serverId) !== "online" || query.dataUpdatedAt > 0 || query.errorUpdatedAt > 0,
+    };
+  });
 }
 
 /**

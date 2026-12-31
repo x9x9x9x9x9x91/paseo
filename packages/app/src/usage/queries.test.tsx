@@ -2,10 +2,16 @@
  * @vitest-environment jsdom
  */
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { connectReconnectingHost } from "@/test/reconnecting-host";
-import { useAgentUsage, useHostReportsUsage, useHostUsage, useUsageHostReports } from "./queries";
+import {
+  useAgentUsage,
+  useHostReportsUsage,
+  useHostUsage,
+  useUsageHostReports,
+  useUsageReportLists,
+} from "./queries";
 
 type UsageList = Awaited<ReturnType<DaemonClient["listUsageReports"]>>;
 
@@ -97,5 +103,37 @@ describe("useAgentUsage", () => {
 
     await connection.reconnect();
     expect(result.current.view).toEqual({ kind: "ready", reports: [REPORT] });
+  });
+});
+
+describe("useUsageReportLists", () => {
+  it("still has a host's list in the first render after ten minutes of reading another host", async () => {
+    const serverId = "usage-lists-kept";
+    const { connection } = await connectUsageHost(serverId);
+    let serverIds: string[] = [serverId];
+    const { result, renders, rerender } = connection.render(() =>
+      useUsageReportLists({ serverIds, shouldPoll: false }),
+    );
+    expect(renders[0]?.[0]?.settled).toBe(false);
+    await waitFor(() =>
+      expect(result.current[0]).toEqual({ serverId, reports: [REPORT], settled: true }),
+    );
+
+    // Only the timers the cache collects unobserved queries with.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      serverIds = [];
+      act(() => rerender());
+      act(() => {
+        vi.advanceTimersByTime(10 * 60_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    serverIds = [serverId];
+    const before = renders.length;
+    act(() => rerender());
+    expect(renders[before]?.[0]).toEqual({ serverId, reports: [REPORT], settled: true });
   });
 });
