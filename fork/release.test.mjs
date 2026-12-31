@@ -2708,6 +2708,11 @@ test("the app-unit step leaves out only the upstream flakes it names", () => {
   assert.ok(listed.has(tooltip));
   assert.equal(pattern.test(tooltip), false);
   assert.equal(pattern.test(`tooltip ${tooltip}`), false);
+  // A test that passes and leaves an error behind, which no retry covers; its file's others run.
+  const combobox = "keeps no popover or sheet in the tree while closed on a wide layout";
+  assert.deepEqual(flakesOn("v0.23.2").skip, [combobox]);
+  assert.equal(pattern.test(`Combobox lazy sheet mounting ${combobox}`), false);
+  assert.equal(pattern.test("keeps no sheet in the tree while it has never been opened"), true);
   // A test off the list runs.
   const terminalFind = "preserves inspection through multiple real parser turns of queued output";
   assert.equal(listed.has(terminalFind), false);
@@ -2837,6 +2842,9 @@ test("the gate names each upstream flake it runs again, and in app-unit's failur
   assert.ok(note.failure.startsWith(note.log));
   assert.match(note.failure, /measured anew on v0\.20\.0/);
   assert.match(note.failure, /leaves the list/);
+  // An entry whose test passes and leaves an error behind is not dropped for that pass (ALM-9027).
+  assert.match(note.failure, /an unhandled error from its file is that entry failing/);
+  assert.match(note.failure, /a green run does not drop it/);
   assert.doesNotMatch(note.failure, /new flake/);
   // On the tag every entry was measured on, nothing is said.
   assert.deepEqual(staleFlakesNote("v0.20.0", [{ name: "new flake", tag: "v0.20.0" }]), {

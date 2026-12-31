@@ -1095,7 +1095,9 @@ function runSteps(steps, { runDir, env }) {
  * on with their git blob ids (`files`, path to id), its reason and row. An entry is left out on its
  * own tag and on any later one whose checkout keeps every one of its files as measured, so only an
  * upstream change to the test or the code it tests runs it again: green, the entry goes; red, it
- * is measured anew on that tag (flakesOn, ALM-7514, ALM-7538).
+ * is measured anew on that tag (flakesOn, ALM-7514, ALM-7538). An entry whose test passes and
+ * leaves an error behind is red by that error, and goes only once the code no longer leaves it, as
+ * one green run says nothing of an error most runs do not show (ALM-9027).
  */
 export const UPSTREAM_FLAKES = [
   // tooltip.browser.test.tsx wants a focused tooltip's gap within half a pixel of its offset; on
@@ -1110,6 +1112,19 @@ export const UPSTREAM_FLAKES = [
       // The position and frame the test measures go through these two as well.
       "packages/app/src/components/ui/anchor.ts": "ae2c40d74564b9e2675fb3a77fd87875acc9eb0d",
       "packages/app/src/components/ui/floating.tsx": "9c2cc0c55b40901c0103438dad72310c435f8e36",
+    },
+  },
+  // combobox-sheet.test.tsx's last test passes and leaves a timer of the popover's measuring behind;
+  // on a busy px box it fires once the test's page is gone, an error of no test, so vitest exits 1
+  // even with every test green and --retry has none to try again: the error in 2 of 10 runs on
+  // v0.23, one of them with every test green (ALM-9027).
+  {
+    name: "keeps no popover or sheet in the tree while closed on a wide layout",
+    tag: "v0.23.2",
+    files: {
+      "packages/app/src/components/ui/combobox.tsx": "c4a5cf2a57dc3b19a470279be472fba351470f79",
+      "packages/app/src/components/ui/combobox-sheet.test.tsx":
+        "f590724fdda3d59597fe75d69a079b1a4a55909a",
     },
   },
 ];
@@ -1167,7 +1182,7 @@ export function skipPattern(names) {
  * proof of the app half, on the build host. The app's unit tests try a failed
  * test once more (vitest's `--retry=1`), so one upstream timing flake does not fail a run while a
  * test that fails twice still does (ALM-4585); the verbose reporter marks each test that needed
- * its retry, for retriedPasses. A flake that fails both tries on the build Macs is left out by
+ * its retry, for retriedPasses. A flake a retry does not cover is left out by
  * name instead (UPSTREAM_FLAKES, skipPattern, ALM-6950), on upstream's `tag` it was measured on or
  * while the checkout's `blobs` keep its files as measured (flakesOn, ALM-7514, ALM-7538); with none
  * left out, no name is passed. The app's tests run as the unit project, then the browser project
@@ -1243,7 +1258,7 @@ export function staleFlakesNote(tag, flakes = UPSTREAM_FLAKES, blobs = {}) {
   const ran = `UPSTREAM_FLAKES entries app-unit ran again on ${on}: ${named}`;
   return {
     log: ran,
-    failure: `${ran}; one that failed here is measured anew on ${on} and its entry given that tag and its files' blob ids there, or fixed, and one that passed leaves the list (fork/README.md, The job)`,
+    failure: `${ran}; one that failed here is measured anew on ${on} and its entry given that tag and its files' blob ids there, or fixed, and one that passed leaves the list, but for one listed for an error its test leaves behind once it has passed: an unhandled error from its file is that entry failing, and a green run does not drop it while the code still leaves the error (fork/README.md, The job)`,
   };
 }
 
