@@ -1053,7 +1053,7 @@ const styles = StyleSheet.create((theme) => ({
     maxHeight: 2 * SUMMARY_LINE_HEIGHT + SUMMARY_ROW_GAP,
     overflow: "hidden",
   },
-  // The shared line above, the lines of amounts below.
+  // The lines of meters, the shared line, the lines of amounts.
   stack: {
     flex: 1,
     minWidth: 0,

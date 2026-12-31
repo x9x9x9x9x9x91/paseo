@@ -195,8 +195,9 @@ export function choosePinnedUsageLayout(input: {
 
 /**
  * The factory's two pools, whose meters stand one under the other, Claude's and Fable's in Claude's
- * colour and ChatGPT's below, so each tells whose it is and is long enough to read (ALM-9024). Every
- * other source's meters share a line, coloured by how full they are.
+ * colour and ChatGPT's below, so each tells whose it is and is long enough to read (ALM-9024). They
+ * keep the Usage window's card order, so a pool the user drags up stands first. Every other
+ * source's meters share a line, coloured by how full they are.
  */
 const METER_OWNERS: ReadonlyMap<string, UsageMeterOwner> = new Map([
   ["claude-pool", "claude"],

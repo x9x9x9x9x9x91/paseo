@@ -575,7 +575,7 @@ describe("UsageItemButton with a line per meter (ALM-9024)", () => {
     expect(rects(container, "sidebar-usage")[0]!.height).toBe(settled);
   });
 
-  it("holds the most lines it can take: every meter, a wrapped shared line and wrapped amounts", async () => {
+  it("holds every line it takes: four meters, a wrapped shared line and wrapped amounts", async () => {
     const shared = (key: string): PinnedUsageSource => ({
       ...CHATGPT,
       key,
@@ -589,9 +589,11 @@ describe("UsageItemButton with a line per meter (ALM-9024)", () => {
       shortLabel: name,
     });
     const amounts = { ...OPENROUTER, values: [long("today"), long("wk"), long("left")] };
-    const sources = [CLAUDE, CHATGPT, shared("a"), shared("b"), shared("c"), amounts];
+    const fiveHours = meter("claude/5h", 12, "5h", "default");
+    const claude = { ...CLAUDE, values: [fiveHours, ...CLAUDE.values] };
+    const sources = [claude, CHATGPT, shared("a"), shared("b"), shared("c"), amounts];
     const { container, render } = mountRow(<View style={WIDTH_130}>{item(sources)}</View>, 146);
-    await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(8);
+    await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(9);
     const settled = rects(container, "sidebar-usage")[0]!.height;
     render(<View style={WIDTH_130}>{itemOf(LOADING_STATE)}</View>);
     await expect.poll(() => all(container, "sidebar-usage-skeleton")).toHaveLength(1);
