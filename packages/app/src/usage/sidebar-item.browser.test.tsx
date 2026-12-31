@@ -576,19 +576,20 @@ describe("UsageItemButton with a line per meter (ALM-9024)", () => {
   });
 
   it("holds the most lines it can take: every meter, a wrapped shared line and wrapped amounts", async () => {
-    const shared = ["a", "b", "c"].map((key) => ({
+    const shared = (key: string): PinnedUsageSource => ({
       ...CHATGPT,
       key,
       meterOwner: undefined,
       values: [meter(`${key}/5h`, 31, "5h", "default"), meter(`${key}/wk`, 62, "wk", "default")],
-    }));
-    const amounts = ["today", "wk", "left"].map((name) => ({
+    });
+    const long = (name: string) => ({
       ...amount,
       key: name,
       valueText: "$1234.56",
       shortLabel: name,
-    }));
-    const sources = [CLAUDE, CHATGPT, ...shared, { ...OPENROUTER, values: amounts }];
+    });
+    const amounts = { ...OPENROUTER, values: [long("today"), long("wk"), long("left")] };
+    const sources = [CLAUDE, CHATGPT, shared("a"), shared("b"), shared("c"), amounts];
     const { container, render } = mountRow(<View style={WIDTH_130}>{item(sources)}</View>, 146);
     await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(8);
     const settled = rects(container, "sidebar-usage")[0]!.height;
