@@ -1095,7 +1095,9 @@ function runSteps(steps, { runDir, env }) {
  * on with their git blob ids (`files`, path to id), its reason and row. An entry is left out on its
  * own tag and on any later one whose checkout keeps every one of its files as measured, so only an
  * upstream change to the test or the code it tests runs it again: green, the entry goes; red, it
- * is measured anew on that tag (flakesOn, ALM-7514, ALM-7538).
+ * is measured anew on that tag (flakesOn, ALM-7514, ALM-7538). An entry whose test passes and
+ * leaves an error behind is red by that error, and goes only once the code no longer leaves it, as
+ * one green run says nothing of an error most runs do not show (ALM-9027).
  */
 export const UPSTREAM_FLAKES = [
   // tooltip.browser.test.tsx wants a focused tooltip's gap within half a pixel of its offset; on
@@ -1114,7 +1116,8 @@ export const UPSTREAM_FLAKES = [
   },
   // combobox-sheet.test.tsx's last test passes and leaves a timer of the popover's measuring behind;
   // on a busy px box it fires once the test's page is gone, an error of no test, so vitest exits 1
-  // with every test green and --retry has none to try again: 2 of 10 runs on v0.23 (ALM-9027).
+  // even with every test green and --retry has none to try again: the error in 2 of 10 runs on
+  // v0.23, one of them with every test green (ALM-9027).
   {
     name: "keeps no popover or sheet in the tree while closed on a wide layout",
     tag: "v0.23.2",
@@ -1255,7 +1258,7 @@ export function staleFlakesNote(tag, flakes = UPSTREAM_FLAKES, blobs = {}) {
   const ran = `UPSTREAM_FLAKES entries app-unit ran again on ${on}: ${named}`;
   return {
     log: ran,
-    failure: `${ran}; one that failed here is measured anew on ${on} and its entry given that tag and its files' blob ids there, or fixed, and one that passed leaves the list (fork/README.md, The job)`,
+    failure: `${ran}; one that failed here is measured anew on ${on} and its entry given that tag and its files' blob ids there, or fixed, and one that passed leaves the list, but for one listed for an error its test leaves behind once it has passed: an unhandled error from its file is that entry failing, and a green run does not drop it while the code still leaves the error (fork/README.md, The job)`,
   };
 }
 

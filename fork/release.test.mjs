@@ -2842,6 +2842,9 @@ test("the gate names each upstream flake it runs again, and in app-unit's failur
   assert.ok(note.failure.startsWith(note.log));
   assert.match(note.failure, /measured anew on v0\.20\.0/);
   assert.match(note.failure, /leaves the list/);
+  // An entry whose test passes and leaves an error behind is not dropped for that pass (ALM-9027).
+  assert.match(note.failure, /an unhandled error from its file is that entry failing/);
+  assert.match(note.failure, /a green run does not drop it/);
   assert.doesNotMatch(note.failure, /new flake/);
   // On the tag every entry was measured on, nothing is said.
   assert.deepEqual(staleFlakesNote("v0.20.0", [{ name: "new flake", tag: "v0.20.0" }]), {
