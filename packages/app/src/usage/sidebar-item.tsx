@@ -1045,6 +1045,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
   },
   source: {
+    minHeight: SUMMARY_LINE_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
@@ -1080,9 +1081,12 @@ const styles = StyleSheet.create((theme) => ({
     lineHeight: SUMMARY_LINE_HEIGHT,
     fontVariant: ["tabular-nums"],
   },
+  // A line of words costs what a line of amounts and its gap do, as `linesHeight` counts them.
   wrappingValue: {
     flexShrink: 1,
     minWidth: 0,
+    lineHeight: SUMMARY_LINE_HEIGHT + SUMMARY_ROW_GAP,
+    marginVertical: -SUMMARY_ROW_GAP / 2,
   },
   valueLabel: {
     color: theme.colors.foregroundMuted,
