@@ -19,6 +19,9 @@ import {
   View,
   type LayoutChangeEvent,
   type PressableStateCallbackType,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
@@ -53,7 +56,7 @@ import {
   type PinnedUsageValue,
   type UsageSidebarItemState,
 } from "./pinned";
-import { useUsageSummaryLines, type UsageSummaryLines } from "./summary-lines";
+import { MAX_RESERVED_LINES, useUsageSummaryLines, type UsageSummaryLines } from "./summary-lines";
 import { UsageModal } from "./usage-modal";
 
 const ThemedTriangleAlert = withUnistyles(TriangleAlert);
@@ -232,18 +235,27 @@ interface MeasuredWidth {
   width: number;
 }
 
-function linesOf(layout: PinnedUsageLayout): UsageSummaryLines {
+/** The lines of the values that share a line; none when every source has a line of its own. */
+function sharedLinesOf(layout: PinnedUsageLayout | null): number {
+  if (layout === null) return 0;
   return layout === "wrapped" ? 2 : 1;
+}
+
+function linesHeight(lines: UsageSummaryLines): number {
+  return lines * SUMMARY_LINE_HEIGHT + (lines - 1) * SUMMARY_ROW_GAP;
 }
 
 function layoutWidth(event: LayoutChangeEvent): number {
   return event.nativeEvent.layout.width;
 }
 
-/** A summary the item has measured in full: the sources it shows and how much of each fits. */
+/**
+ * A summary the item has measured in full: the sources it shows and how much of each fits. The
+ * layout is that of the sources that share a line, null when there are none.
+ */
 interface SummaryLine {
   sources: readonly PinnedUsageSource[];
-  layout: PinnedUsageLayout;
+  layout: PinnedUsageLayout | null;
 }
 
 type MeasuredCopy = "labels" | "compact" | "values";
@@ -481,6 +493,33 @@ function useMeasuredSummary(
 }
 
 /**
+ * The lines the amounts of `ownLine` sources take: they wrap by themselves, so it is null until they
+ * are drawn, and 0 with no such source.
+ */
+function useAmountLines(line: SummaryLine | null): {
+  amountLines: number | null;
+  onAmountsLayout: (event: LayoutChangeEvent) => void;
+} {
+  const [drawn, setDrawn] = useState<number | null>(null);
+  const onAmountsLayout = useCallback((event: LayoutChangeEvent) => {
+    const { height } = event.nativeEvent.layout;
+    const lineBox = SUMMARY_LINE_HEIGHT + SUMMARY_ROW_GAP;
+    setDrawn(Math.max(1, Math.round((height + SUMMARY_ROW_GAP) / lineBox)));
+  }, []);
+  const hasAmounts = line !== null && line.sources.some((source) => source.ownLine);
+  if (!hasAmounts && drawn !== null) setDrawn(null);
+  return { amountLines: hasAmounts ? drawn : 0, onAmountsLayout };
+}
+
+/** Whether the summary's shared line has its layout, or has no source to lay out. */
+function isLaidOut(
+  sources: readonly PinnedUsageSource[],
+  layout: PinnedUsageLayout | null,
+): boolean {
+  return layout !== null || sources.every((source) => source.ownLine);
+}
+
+/**
  * The summary line on screen and the lines the row holds. The line changes only to content that is
  * final: the report list has loaded and the copies have measured that content. Until the first,
  * the row holds the lines the item last settled on; after it, the line on screen stays until its
@@ -490,12 +529,18 @@ function useMeasuredSummary(
 function useShownSummary(
   state: UsageSidebarItemState,
   layout: PinnedUsageLayout | null,
-): { line: SummaryLine | null; lines: UsageSummaryLines } {
+): {
+  line: SummaryLine | null;
+  lines: UsageSummaryLines;
+  onAmountsLayout: (event: LayoutChangeEvent) => void;
+} {
   const reservedLines = useUsageSummaryLines((store) => store.lines);
   const rememberLines = useUsageSummaryLines((store) => store.remember);
   const summary = state.kind === "summary" ? state : null;
   const finalLine =
-    summary?.complete && layout !== null ? { sources: summary.sources, layout } : null;
+    summary?.complete && isLaidOut(summary.sources, layout)
+      ? { sources: summary.sources, layout }
+      : null;
   const [heldLine, setHeldLine] = useState<SummaryLine | null>(null);
   // Adjusted during render, so a final line is on screen in the frame it is chosen.
   if (finalLine && (heldLine?.sources !== finalLine.sources || heldLine.layout !== layout)) {
@@ -504,38 +549,104 @@ function useShownSummary(
   // Loading another host, or no pinned value with data: the held line no longer describes it.
   if (!summary && heldLine !== null) setHeldLine(null);
   const line = summary ? (finalLine ?? heldLine) : null;
-  let settledLines: UsageSummaryLines | null = finalLine ? linesOf(finalLine.layout) : null;
+  const { amountLines, onAmountsLayout } = useAmountLines(line);
+  let settledLines: UsageSummaryLines | null =
+    finalLine && amountLines !== null
+      ? Math.min(sharedLinesOf(finalLine.layout) + amountLines, MAX_RESERVED_LINES)
+      : null;
   if (state.kind === "entry") settledLines = 1;
   useEffect(() => {
     if (settledLines !== null) rememberLines(settledLines);
   }, [rememberLines, settledLines]);
   let lines = reservedLines;
   if (state.kind === "entry") lines = 1;
-  else if (line) lines = linesOf(line.layout);
-  return { line, lines };
+  else if (line) lines = sharedLinesOf(line.layout) + (amountLines ?? 1);
+  return { line, lines, onAmountsLayout };
 }
 
 function UsageSummaryLine({
   measure,
   line,
   lines,
+  onAmountsLayout,
 }: {
   measure: MeasuredSummary;
   line: SummaryLine | null;
   lines: UsageSummaryLines;
+  onAmountsLayout: (event: LayoutChangeEvent) => void;
 }) {
+  const { shared, amounts } = useMemo(() => splitSources(line?.sources ?? NO_SOURCES), [line]);
+  const reserved = useMemo(() => ({ minHeight: linesHeight(lines) }), [lines]);
   const wrapped = line?.layout === "wrapped" || (line === null && lines === 2);
+  if (amounts.length > 0) {
+    return (
+      <View style={styles.stack} onLayout={measure.onAvailableLayout} pointerEvents="none">
+        {line?.layout ? (
+          <View style={[wrapped ? styles.wrappedLine : styles.line, styles.stacked]}>
+            <PinnedUsageLine sources={shared} layout={line.layout} />
+          </View>
+        ) : null}
+        <View style={styles.amounts} onLayout={onAmountsLayout} testID="sidebar-usage-amounts">
+          <UsageAmounts sources={amounts} />
+        </View>
+      </View>
+    );
+  }
   return (
     <View
-      style={wrapped ? styles.wrappedLine : styles.line}
+      style={[wrapped ? styles.wrappedLine : styles.line, line === null && lines > 2 && reserved]}
       onLayout={measure.onAvailableLayout}
       pointerEvents="none"
     >
-      {line ? <PinnedUsageLine sources={line.sources} layout={line.layout} /> : null}
+      {line?.layout ? <PinnedUsageLine sources={shared} layout={line.layout} /> : null}
       {line ? null : <UsageSummarySkeleton lines={lines} />}
     </View>
   );
 }
+
+/** The sources that share the summary's line, and those whose amounts have lines of their own. */
+function splitSources(sources: readonly PinnedUsageSource[]): {
+  shared: readonly PinnedUsageSource[];
+  amounts: readonly PinnedUsageSource[];
+} {
+  const amounts = sources.filter((source) => source.ownLine);
+  if (amounts.length === 0) return { shared: sources, amounts };
+  return { shared: sources.filter((source) => !source.ownLine), amounts };
+}
+
+/**
+ * The amounts under the summary's line, each with its name: where they do not fit beside each
+ * other they go on to the next line, as an amount with no name says nothing. The icon stays with
+ * the first.
+ */
+const UsageAmounts = memo(function UsageAmounts({
+  sources,
+}: {
+  sources: readonly PinnedUsageSource[];
+}) {
+  return (
+    <>
+      {sources.map((source) => (
+        <Fragment key={source.key}>
+          <View style={styles.group}>
+            <PinnedSourceMark source={source} />
+            {source.values.slice(0, 1).map((value) => (
+              <PinnedValueText
+                key={value.key}
+                value={value}
+                suffix={value.shortLabel}
+                leadStyle={styles.iconGap}
+              />
+            ))}
+          </View>
+          {source.values.slice(1).map((value) => (
+            <PinnedValueText key={value.key} value={value} suffix={value.shortLabel} />
+          ))}
+        </Fragment>
+      ))}
+    </>
+  );
+});
 
 /**
  * Stands in for the summary's lines: on each, an account's icon circle and two meter/value pairs.
@@ -546,7 +657,9 @@ function UsageSummarySkeleton({ lines }: { lines: UsageSummaryLines }) {
   return (
     <View style={styles.skeleton} pointerEvents="none" aria-hidden testID="sidebar-usage-skeleton">
       <UsageSummarySkeletonLine pulse={pulse} />
-      {lines === 2 ? <UsageSummarySkeletonLine pulse={pulse} /> : null}
+      {Array.from({ length: lines - 1 }, (_, index) => (
+        <UsageSummarySkeletonLine key={index} pulse={pulse} />
+      ))}
     </View>
   );
 }
@@ -607,7 +720,8 @@ function UsageSummaryMeasureCopies({
  * balance "$14/$50 extra". Off-screen copies measure the line with full labels, bare period
  * shorthands, and values alone; the richest layout that fits is shown, and what it leaves out takes
  * no space at all. When even the values alone overflow, they wrap onto a second line, each account
- * whole. Until a summary is final, the loading line holds the row (see `useShownSummary`).
+ * whole. A source of `ownLine` stands below that line and is measured with none of it. Until a
+ * summary is final, the loading line holds the row (see `useShownSummary`).
  */
 export const UsageItemButton = memo(function UsageItemButton({
   label,
@@ -625,8 +739,9 @@ export const UsageItemButton = memo(function UsageItemButton({
   const entry = state.kind === "entry";
   const surfaceStyles = useSidebarSurfaceStyles();
   const sources = state.kind === "summary" ? state.sources : NO_SOURCES;
-  const measure = useMeasuredSummary(sources, typographyKey);
-  const { line, lines } = useShownSummary(state, measure.layout);
+  const { shared } = useMemo(() => splitSources(sources), [sources]);
+  const measure = useMeasuredSummary(shared, typographyKey);
+  const { line, lines, onAmountsLayout } = useShownSummary(state, measure.layout);
   const style = useCallback(
     (pressState: HoverablePressState) => [
       styles.trigger,
@@ -661,12 +776,80 @@ export const UsageItemButton = memo(function UsageItemButton({
         highlightStyle={surfaceStyles.selected}
         testID="sidebar-usage"
       >
-        {entry ? renderEntry : <UsageSummaryLine measure={measure} line={line} lines={lines} />}
+        {entry ? (
+          renderEntry
+        ) : (
+          <UsageSummaryLine
+            measure={measure}
+            line={line}
+            lines={lines}
+            onAmountsLayout={onAmountsLayout}
+          />
+        )}
       </PressHighlight>
-      <UsageSummaryMeasureCopies sources={sources} measure={measure} />
+      <UsageSummaryMeasureCopies sources={shared} measure={measure} />
     </View>
   );
 });
+
+/** A source's icon, its tag and the sign of a failed refresh. */
+function PinnedSourceMark({
+  source,
+  leadStyle = null,
+  measuring = false,
+}: {
+  source: PinnedUsageSource;
+  leadStyle?: StyleProp<ViewStyle>;
+  measuring?: boolean;
+}) {
+  return (
+    <View
+      style={[styles.source, leadStyle]}
+      testID={measuring ? undefined : "sidebar-usage-source"}
+    >
+      <UsageSourceIcon svg={source.icon} size={SOURCE_ICON_SIZE} />
+      {source.tag ? (
+        <Text
+          style={styles.sourceTag}
+          numberOfLines={1}
+          testID={measuring ? undefined : "sidebar-usage-source-tag"}
+        >
+          {source.tag}
+        </Text>
+      ) : null}
+      {source.hasError ? (
+        <ThemedTriangleAlert
+          size={12}
+          uniProps={errorIconColor}
+          testID={measuring ? undefined : "sidebar-usage-error"}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function PinnedValueText({
+  value,
+  suffix,
+  leadStyle = null,
+  measuring = false,
+}: {
+  value: PinnedUsageValue;
+  suffix: string;
+  leadStyle?: StyleProp<TextStyle>;
+  measuring?: boolean;
+}) {
+  return (
+    <Text
+      style={[styles.value, leadStyle]}
+      numberOfLines={1}
+      testID={measuring ? undefined : "sidebar-usage-pinned-value"}
+    >
+      {value.valueText}
+      {suffix === "" ? null : <Text style={styles.valueLabel}>{` ${suffix}`}</Text>}
+    </Text>
+  );
+}
 
 function valueSuffix(value: PinnedUsageValue, layout: PinnedUsageLayout): string {
   if (layout === "labels" || layout === "meters") return value.shortLabel;
@@ -693,28 +876,11 @@ const PinnedUsageLine = memo(function PinnedUsageLine({
       {sources.map((source, sourceIndex) => {
         const items = (
           <>
-            <View
-              style={[styles.source, sourceIndex === 0 || wrapped ? null : styles.sourceGap]}
-              testID={measuring ? undefined : "sidebar-usage-source"}
-            >
-              <UsageSourceIcon svg={source.icon} size={SOURCE_ICON_SIZE} />
-              {source.tag ? (
-                <Text
-                  style={styles.sourceTag}
-                  numberOfLines={1}
-                  testID={measuring ? undefined : "sidebar-usage-source-tag"}
-                >
-                  {source.tag}
-                </Text>
-              ) : null}
-              {source.hasError ? (
-                <ThemedTriangleAlert
-                  size={12}
-                  uniProps={errorIconColor}
-                  testID={measuring ? undefined : "sidebar-usage-error"}
-                />
-              ) : null}
-            </View>
+            <PinnedSourceMark
+              source={source}
+              leadStyle={sourceIndex === 0 || wrapped ? null : styles.sourceGap}
+              measuring={measuring}
+            />
             {source.values.map((value, valueIndex) => {
               const leadStyle = valueIndex === 0 ? styles.iconGap : styles.valueGap;
               const suffix = valueSuffix(value, layout);
@@ -729,14 +895,12 @@ const PinnedUsageLine = memo(function PinnedUsageLine({
                       <UsageMeter percent={meter.percent} tone={meter.tone} />
                     </View>
                   ) : null}
-                  <Text
-                    style={[styles.value, meter ? null : leadStyle]}
-                    numberOfLines={1}
-                    testID={measuring ? undefined : "sidebar-usage-pinned-value"}
-                  >
-                    {value.valueText}
-                    {suffix === "" ? null : <Text style={styles.valueLabel}>{` ${suffix}`}</Text>}
-                  </Text>
+                  <PinnedValueText
+                    value={value}
+                    suffix={suffix}
+                    leadStyle={meter ? null : leadStyle}
+                    measuring={measuring}
+                  />
                 </Fragment>
               );
             })}
@@ -803,6 +967,26 @@ const styles = StyleSheet.create((theme) => ({
     columnGap: theme.spacing[3],
     rowGap: SUMMARY_ROW_GAP,
     maxHeight: 2 * SUMMARY_LINE_HEIGHT + SUMMARY_ROW_GAP,
+    overflow: "hidden",
+  },
+  // The shared line above, the lines of amounts below.
+  stack: {
+    flex: 1,
+    minWidth: 0,
+    rowGap: SUMMARY_ROW_GAP,
+  },
+  // In the stack a line takes its own height; its share of the row is the stack's.
+  stacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: "auto",
+  },
+  amounts: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: theme.spacing[2],
+    rowGap: SUMMARY_ROW_GAP,
     overflow: "hidden",
   },
   group: {

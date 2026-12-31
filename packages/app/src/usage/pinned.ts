@@ -15,6 +15,7 @@ import {
 } from "./model";
 import {
   effectiveUsagePins,
+  hasAmountLine,
   sameUsagePin,
   usageReportsOn,
   type UsagePin,
@@ -47,6 +48,8 @@ export interface PinnedUsageSource {
   tag: string | null;
   /** The displayed values are retained from before a failed refresh. */
   hasError: boolean;
+  /** Its amounts stand on a line of their own under the others', each with its name (ALM-9025). */
+  ownLine?: boolean;
   values: PinnedUsageValue[];
 }
 
@@ -287,6 +290,9 @@ export function resolvePinnedUsage(
     icon: entry.icon ?? null,
     tag: tags.get(entry.id) ?? null,
     hasError: entry.report.status === "error",
+    ...(hasAmountLine(entry.sourceId) && values.every((value) => value.meter === null)
+      ? { ownLine: true }
+      : {}),
     values,
   }));
 }
