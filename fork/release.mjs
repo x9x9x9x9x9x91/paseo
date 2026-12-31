@@ -283,12 +283,12 @@ export const HERE = process.env.PASEO_FORK_HERE ?? hereName();
 // Notices go through Alma's notification door on this Mac.
 const NOTIFY_SCRIPT =
   process.env.PASEO_FORK_NOTIFY_SCRIPT ??
-  path.join(os.homedir(), "Vault/Alma/Code/scheduled-tasks/vault_notifications.py");
+  path.join(os.homedir(), "Agents Vault/Alma/Code/scheduled-tasks/vault_notifications.py");
 // Every state write is copied here too, where Alma's morning brief (paseo_fork_signals) warns once
 // the job has not checked upstream for 12 hours (ALM-3645).
 const STATE_COPY =
   process.env.PASEO_FORK_STATE_COPY ??
-  path.join(os.homedir(), "Vault/Alma/Local/Task-State/paseo-fork/state.json");
+  path.join(os.homedir(), "Agents Vault/Alma/Local/Task-State/paseo-fork/state.json");
 // The conflict agent talks to this Mac's model proxy: the signing Mac holds no login of its own.
 const PROXY_URL = process.env.PASEO_FORK_PROXY_URL ?? "http://127.0.0.1:8318";
 const AGENT_MODEL = "claude-opus-5-5";

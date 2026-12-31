@@ -56,6 +56,8 @@ vi.mock("@/panels/pane-context", () => ({
     workspace: { serverId: "server-1", workspaceId: "workspace-1", key: "server-1:workspace-1" },
     target: { kind: "setup", workspaceId: "workspace-1" },
   }),
+  // Upstream v0.23 reads the target through a hook of its own.
+  usePaneTarget: () => ({ kind: "setup", workspaceId: "workspace-1" }),
 }));
 
 vi.mock("@/panels/panel-registry", () => ({
