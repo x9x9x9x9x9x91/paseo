@@ -399,9 +399,7 @@ describe("UsageItemButton with a source's amounts on their own line (ALM-9025)",
     await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(2);
   });
 
-  it("wraps the amounts in a narrow row, none cut off or without its name", async () => {
-    const { container } = mountRow(<View style={WIDTH_130}>{item(WITH_BAR)}</View>, 146);
-    await expect.poll(() => texts(container)).toEqual(["31% 5h", ...AMOUNTS]);
+  const expectNothingCut = (container: HTMLElement) => {
     const row = all(container, "sidebar-usage")[0]!.getBoundingClientRect();
     for (const value of all(container, "sidebar-usage-pinned-value")) {
       const rect = value.getBoundingClientRect();
@@ -409,6 +407,12 @@ describe("UsageItemButton with a source's amounts on their own line (ALM-9025)",
       expect(rect.bottom).toBeLessThanOrEqual(row.bottom);
       expect(value.scrollWidth).toBeLessThanOrEqual(value.clientWidth);
     }
+  };
+
+  it("wraps the amounts in a narrow row, none cut off or without its name", async () => {
+    const { container } = mountRow(<View style={WIDTH_130}>{item(WITH_BAR)}</View>, 146);
+    await expect.poll(() => texts(container)).toEqual(["31% 5h", ...AMOUNTS]);
+    expectNothingCut(container);
     await expect.poll(() => useUsageSummaryLines.getState().lines).toBeGreaterThan(2);
   });
 
@@ -428,16 +432,23 @@ describe("UsageItemButton with a source's amounts on their own line (ALM-9025)",
     },
   );
 
-  it("shows the words of a failed read where there is no amount to keep", async () => {
-    const words = { ...amount("failed", "", "Unable to refresh usage"), label: "OpenRouter" };
-    const failed = summary([makeSource("31%"), { ...OPENROUTER, hasError: true, values: [words] }]);
-    const container = mount(item(failed));
-    await expect.poll(() => texts(container)).toEqual(["31% 5h", "Unable to refresh usage"]);
-    // The icons are stubs here, so the sign itself is told by the item's label alone.
-    expect(all(container, "sidebar-usage")[0]!.getAttribute("aria-label")).toBe(
-      "Usage: Claude 5h 31%, OpenRouter, Error",
-    );
-  });
+  it.each([WIDTH_244, WIDTH_130])(
+    "shows the words of a failed read whole in $width px where there is no amount to keep",
+    async (box) => {
+      const words = { ...amount("failed", "", "Unable to refresh usage"), label: "OpenRouter" };
+      const failed = { ...OPENROUTER, hasError: true, values: [words] };
+      const { container } = mountRow(
+        <View style={box}>{item(summary([makeSource("31%"), failed]))}</View>,
+        box.width + 16,
+      );
+      await expect.poll(() => texts(container)).toEqual(["31% 5h", "Unable to refresh usage"]);
+      expectNothingCut(container);
+      // The icons are stubs here, so the sign itself is told by the item's label alone.
+      expect(all(container, "sidebar-usage")[0]!.getAttribute("aria-label")).toBe(
+        "Usage: Claude 5h 31%, OpenRouter, Error",
+      );
+    },
+  );
 
   it("shows the amounts alone when no meter is there, and the plain meter's line once they go", async () => {
     const { container, render } = mountRow(<View style={WIDTH_244}>{item(ALONE)}</View>, 260);

@@ -617,7 +617,7 @@ function splitSources(sources: readonly PinnedUsageSource[]): {
 /**
  * The amounts under the summary's line, each with its name: where they do not fit beside each
  * other they go on to the next line, as an amount with no name says nothing. The icon stays with
- * the first.
+ * the first. The words of a failed read, with no amount, wrap beside the icon.
  */
 const UsageAmounts = memo(function UsageAmounts({
   sources,
@@ -628,7 +628,7 @@ const UsageAmounts = memo(function UsageAmounts({
     <>
       {sources.map((source) => (
         <Fragment key={source.key}>
-          <View style={styles.group}>
+          <View style={source.values[0]?.valueText === "" ? styles.words : styles.group}>
             <PinnedSourceMark source={source} />
             {source.values.slice(0, 1).map((value) => (
               <PinnedValueText
@@ -839,15 +839,16 @@ function PinnedValueText({
   leadStyle?: StyleProp<TextStyle>;
   measuring?: boolean;
 }) {
+  const isWords = value.valueText === "";
   return (
     <Text
-      style={[styles.value, leadStyle]}
-      numberOfLines={1}
+      style={[styles.value, leadStyle, isWords && styles.wrappingValue]}
+      numberOfLines={isWords ? undefined : 1}
       testID={measuring ? undefined : "sidebar-usage-pinned-value"}
     >
       {value.valueText}
       {suffix === "" ? null : (
-        <Text style={styles.valueLabel}>{value.valueText === "" ? suffix : ` ${suffix}`}</Text>
+        <Text style={styles.valueLabel}>{isWords ? suffix : ` ${suffix}`}</Text>
       )}
     </Text>
   );
@@ -996,6 +997,11 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
   },
+  words: {
+    maxWidth: "100%",
+    flexDirection: "row",
+    alignItems: "flex-start",
+  },
   // Over the row, which reserves the lines, so it never sizes the row itself.
   skeleton: {
     position: "absolute",
@@ -1073,6 +1079,10 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     lineHeight: SUMMARY_LINE_HEIGHT,
     fontVariant: ["tabular-nums"],
+  },
+  wrappingValue: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   valueLabel: {
     color: theme.colors.foregroundMuted,
