@@ -58,7 +58,7 @@ export type UsageSidebarItemState =
   | { kind: "entry" };
 
 export function resolveUsageSidebarItem(input: {
-  /** No host reports usage yet, and one is still connecting. */
+  /** A host still connecting, or a report list still loading, may change which host is read. */
   hostPending: boolean;
   /** The host's report list has loaded once, or there is nothing to load. */
   reportsSettled: boolean;
@@ -69,6 +69,36 @@ export function resolveUsageSidebarItem(input: {
   }
   if (input.hostPending || !input.reportsSettled) return { kind: "loading" };
   return { kind: "entry" };
+}
+
+/** What the sidebar Usage item needs to know of one host to choose between hosts. */
+export interface UsageHostPins {
+  serverId: string;
+  /** The host's report list has loaded once, or there is nothing to load. */
+  settled: boolean;
+  hasPinned: boolean;
+}
+
+/**
+ * With no usable pick, the host the sidebar Usage item reads: the preferred one, unless its loaded
+ * reports hold no pinned value and another host's do, so a workspace on a host without usage
+ * sources keeps the summary (ALM-9023). `pending` while a list still loading may change the answer.
+ */
+export function resolvePinnedUsageHost(input: {
+  preferred: UsageHostPins;
+  others: readonly UsageHostPins[];
+  /** Another host is on its first connection and may yet have pinned values. */
+  othersConnecting: boolean;
+}): { serverId: string; pending: boolean } {
+  const { preferred, others, othersConnecting } = input;
+  if (preferred.hasPinned) return { serverId: preferred.serverId, pending: false };
+  if (!preferred.settled) return { serverId: preferred.serverId, pending: true };
+  const fallback = others.find((host) => host.hasPinned);
+  if (fallback) return { serverId: fallback.serverId, pending: false };
+  return {
+    serverId: preferred.serverId,
+    pending: othersConnecting || others.some((host) => !host.settled),
+  };
 }
 
 /** Changes whenever the summary's text could take a different width. */
