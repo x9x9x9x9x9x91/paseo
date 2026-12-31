@@ -13,6 +13,16 @@ export interface ComposerQuoteTarget {
   setText: (text: string) => void;
 }
 
+/**
+ * Puts the caret in the composer. Upstream v0.23 names its actions with a dot where v0.22 has a
+ * slash, and a name the registry does not know does nothing (ALM-9023).
+ * COMPAT(slashActionIds): the slash form goes once fork/release is on v0.23 or later.
+ */
+function focusComposer(actionRegistry: ReturnType<typeof useActionRegistry>): void {
+  if (actionRegistry.dispatch("paseo.message-input.focus")) return;
+  actionRegistry.dispatch("paseo/message-input.focus");
+}
+
 interface ComposerQuoteContextValue {
   addQuote: (input: ComposerQuote) => void;
 }
@@ -53,7 +63,7 @@ export function ComposerQuoteProvider({
       target && {
         addQuote: (input) => {
           target.setText(appendQuoteToDraft({ draft: target.textSource.getSnapshot(), ...input }));
-          actionRegistry.dispatch("paseo/message-input.focus");
+          focusComposer(actionRegistry);
         },
       },
     [actionRegistry, target],
