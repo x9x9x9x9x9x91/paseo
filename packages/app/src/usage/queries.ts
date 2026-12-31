@@ -10,7 +10,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
-import { useFetchQuery } from "@/data/query";
+import { useFetchQueries, useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -21,7 +21,7 @@ import {
   useHosts,
 } from "@/runtime/host-runtime";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
-import { useUsageSetting } from "./setting";
+import { useUsageSetting, useUsageSettings } from "./setting";
 import { usageCopy } from "./copy";
 import {
   acknowledgeDeferredRefresh,
@@ -306,6 +306,41 @@ export function useUsageHostReports({ serverId, shouldPoll = false }: UsageHostR
     reports: query.data ?? NO_REPORTS,
     settled: query.dataUpdatedAt > 0 || query.errorUpdatedAt > 0,
   };
+}
+
+/**
+ * The report lists of several hosts, read only to choose the one to show; the chosen host is then
+ * read by `useUsageHostReports`, which adds its live updates. A host with usage off is not asked.
+ */
+export function useUsageReportLists(input: {
+  serverIds: readonly string[];
+  shouldPoll: boolean;
+}): { serverId: string; reports: UsageReportEntry[]; settled: boolean }[] {
+  const { serverIds, shouldPoll } = input;
+  const queryClient = useQueryClient();
+  const settings = useUsageSettings(serverIds);
+  const queries = useFetchQueries<UsageReportEntry[]>(
+    serverIds.map((serverId, index) => ({
+      enabled: settings[index] === "on",
+      queryKey: usageReportsQueryKey(serverId),
+      queryFn: () => listReports(queryClient, serverId),
+      dataShape: "value",
+      staleTimeMs: REPORTS_STALE_TIME_MS,
+      refetchOnMount: true,
+      refetchInterval: shouldPoll ? pollDelay : false,
+    })),
+  );
+  return serverIds.map((serverId, index) => {
+    const query = queries[index];
+    if (settings[index] !== "on" || !query) {
+      return { serverId, reports: NO_REPORTS, settled: settings[index] === "off" };
+    }
+    return {
+      serverId,
+      reports: query.data ?? NO_REPORTS,
+      settled: query.dataUpdatedAt > 0 || query.errorUpdatedAt > 0,
+    };
+  });
 }
 
 /**

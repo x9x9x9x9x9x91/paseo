@@ -544,6 +544,38 @@ test.describe("usage modal", () => {
     }
   });
 
+  test("with no host picked, a host with nothing pinned to show gives way to one that has", async ({
+    page,
+  }) => {
+    test.setTimeout(420_000);
+    const secondary = await startIsolatedHostDaemon(
+      `srv_usage_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
+    );
+    try {
+      await installUsageReportsFixture(page, { lists: [[]] });
+      await installUsageReportsFixture(page, {
+        port: secondary.port,
+        lists: [[weeklyReport("beta", 12)]],
+      });
+      await gotoAppShell(page);
+      await addConnectedHostAndReload(page, {
+        serverId: secondary.serverId,
+        label: "Secondary box",
+        port: secondary.port,
+      });
+
+      await expectPinnedUsage(page, ["12% Weekly"]);
+      // Usage opens on the host whose values the sidebar shows.
+      await openUsageFromItem(page);
+      await expect(
+        page.getByTestId(`usage-host-${secondary.serverId}`).getByText("12% used"),
+      ).toBeVisible({ timeout: 30_000 });
+      await expect(usageModalHost(page)).toHaveText("Secondary box");
+    } finally {
+      await secondary.close().catch(() => undefined);
+    }
+  });
+
   test("on a phone, picking a host in Settings keeps Usage open on that host", async ({ page }) => {
     test.setTimeout(420_000);
     const longName = "build-box-eu-west-gpu-runner-02.internal";
