@@ -1112,6 +1112,18 @@ export const UPSTREAM_FLAKES = [
       "packages/app/src/components/ui/floating.tsx": "9c2cc0c55b40901c0103438dad72310c435f8e36",
     },
   },
+  // combobox-sheet.test.tsx's last test passes and leaves a timer of the popover's measuring behind;
+  // on a busy px box it fires once the test's page is gone, an error of no test, so vitest exits 1
+  // with every test green and --retry has none to try again: 2 of 10 runs on v0.23 (ALM-9027).
+  {
+    name: "keeps no popover or sheet in the tree while closed on a wide layout",
+    tag: "v0.23.2",
+    files: {
+      "packages/app/src/components/ui/combobox.tsx": "c4a5cf2a57dc3b19a470279be472fba351470f79",
+      "packages/app/src/components/ui/combobox-sheet.test.tsx":
+        "f590724fdda3d59597fe75d69a079b1a4a55909a",
+    },
+  },
 ];
 
 /**
@@ -1167,7 +1179,7 @@ export function skipPattern(names) {
  * proof of the app half, on the build host. The app's unit tests try a failed
  * test once more (vitest's `--retry=1`), so one upstream timing flake does not fail a run while a
  * test that fails twice still does (ALM-4585); the verbose reporter marks each test that needed
- * its retry, for retriedPasses. A flake that fails both tries on the build Macs is left out by
+ * its retry, for retriedPasses. A flake a retry does not cover is left out by
  * name instead (UPSTREAM_FLAKES, skipPattern, ALM-6950), on upstream's `tag` it was measured on or
  * while the checkout's `blobs` keep its files as measured (flakesOn, ALM-7514, ALM-7538); with none
  * left out, no name is passed. The app's tests run as the unit project, then the browser project

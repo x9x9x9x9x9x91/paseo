@@ -2708,6 +2708,11 @@ test("the app-unit step leaves out only the upstream flakes it names", () => {
   assert.ok(listed.has(tooltip));
   assert.equal(pattern.test(tooltip), false);
   assert.equal(pattern.test(`tooltip ${tooltip}`), false);
+  // A test that passes and leaves an error behind, which no retry covers; its file's others run.
+  const combobox = "keeps no popover or sheet in the tree while closed on a wide layout";
+  assert.deepEqual(flakesOn("v0.23.2").skip, [combobox]);
+  assert.equal(pattern.test(`Combobox lazy sheet mounting ${combobox}`), false);
+  assert.equal(pattern.test("keeps no sheet in the tree while it has never been opened"), true);
   // A test off the list runs.
   const terminalFind = "preserves inspection through multiple real parser turns of queued output";
   assert.equal(listed.has(terminalFind), false);
