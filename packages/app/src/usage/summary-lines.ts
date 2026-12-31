@@ -6,12 +6,15 @@ import { createValidatedPersistStorage } from "@/storage/validated-persist-stora
 
 /**
  * How many lines the sidebar summary takes: one, or two once its values wrap, and those of the
- * amounts that stand on lines of their own.
+ * meters and amounts that stand on lines of their own.
  */
 export type UsageSummaryLines = number;
 
-/** The most a placeholder reserves: two lines of values and three of amounts. */
-export const MAX_RESERVED_LINES = 5;
+/**
+ * The most a placeholder reserves: two lines of shared values, three of amounts, and a line per
+ * pool meter, three today, with room for a limit more on each pool and some to spare.
+ */
+export const MAX_RESERVED_LINES = 12;
 
 const PersistedSummaryLinesSchema = z.object({
   lines: z.number().int().min(1).max(MAX_RESERVED_LINES),

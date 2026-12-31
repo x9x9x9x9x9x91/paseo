@@ -587,6 +587,24 @@ describe("pinned balances", () => {
     ).toEqual(["claude:default/five-hour", "codex:default/weekly"]);
   });
 
+  it("gives the factory's two pools a line per meter in their owner's colour, no other source (ALM-9024)", () => {
+    const pool = (sourceId: string) =>
+      report({
+        sourceId,
+        sourceLabel: sourceId,
+        windows: [{ id: "weekly", label: "Weekly", shortLabel: "wk", usedPct: 56, summary: true }],
+      });
+    const owners = resolvePinnedUsage(
+      [pool("claude-pool"), pool("codex-pool"), pool("claude")],
+      preferences(null),
+    ).map((source) => [source.key.split(":")[0], source.meterOwner]);
+    expect(owners).toEqual([
+      ["claude", undefined],
+      ["claude-pool", "claude"],
+      ["codex-pool", "chatgpt"],
+    ]);
+  });
+
   it("shows OpenRouter's amounts without a pin, on a line of their own (ALM-9025)", () => {
     const balances = [
       { id: "today", label: "Spent today (UTC)", shortLabel: "today", used: 1.75, unit: "usd" },

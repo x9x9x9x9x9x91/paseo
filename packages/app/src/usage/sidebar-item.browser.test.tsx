@@ -468,6 +468,139 @@ describe("UsageItemButton with a source's amounts on their own line (ALM-9025)",
   });
 });
 
+describe("UsageItemButton with a line per meter (ALM-9024)", () => {
+  const meter = (id: string, percent: number, shortLabel: string, tone: "default" | "danger") => ({
+    key: id,
+    label: id,
+    valueText: `${percent}%`,
+    shortLabel,
+    compactLabel: "",
+    meter: { percent, tone },
+  });
+  const CLAUDE: PinnedUsageSource = {
+    key: "claude-pool:pool",
+    icon: null,
+    tag: null,
+    hasError: false,
+    meterOwner: "claude",
+    values: [meter("claude", 100, "wk", "danger"), meter("fable", 37, "Fable", "default")],
+  };
+  const CHATGPT: PinnedUsageSource = {
+    key: "codex-pool:pool",
+    icon: null,
+    tag: null,
+    hasError: false,
+    meterOwner: "chatgpt",
+    values: [meter("chatgpt", 6, "wk", "default")],
+  };
+  const amount = { ...meter("left", 0, "left", "default"), valueText: "$23.54", meter: null };
+  const OPENROUTER: PinnedUsageSource = {
+    ...CHATGPT,
+    key: "openrouter:account",
+    meterOwner: undefined,
+    ownLine: true,
+    values: [amount],
+  };
+  const itemOf = (state: UsageSidebarItemState) => (
+    <UsageItemButton label="Usage" state={state} errorLabel="Error" onPress={NOOP} />
+  );
+  const summary = (sources: PinnedUsageSource[]): UsageSidebarItemState => ({
+    kind: "summary",
+    sources,
+    complete: true,
+  });
+  const item = (sources: PinnedUsageSource[]) => itemOf(summary(sources));
+  const texts = (container: HTMLElement) =>
+    all(container, "sidebar-usage-pinned-value").map((value) => value.textContent);
+  const middle = (rect: DOMRect) => rect.top + rect.height / 2;
+  const all = (container: HTMLElement, id: string) =>
+    Array.from(container.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`));
+  const rects = (container: HTMLElement, id: string) =>
+    all(container, id).map((element) => element.getBoundingClientRect());
+
+  it.each([WIDTH_244, WIDTH_130])(
+    "stacks the meters at $width px, whole and of one length",
+    async (size) => {
+      const { container } = mountRow(
+        <View style={size}>{item([CLAUDE, CHATGPT])}</View>,
+        size.width + 16,
+      );
+      await expect.poll(() => all(container, "sidebar-usage-meter")).toHaveLength(3);
+      const meters = rects(container, "sidebar-usage-meter");
+      const percents = rects(container, "sidebar-usage-pinned-value");
+      const names = all(container, "sidebar-usage-meter-name");
+      expect(names.map((name) => name.textContent)).toEqual(["wk", "Fable", "wk"]);
+      const row = rects(container, "sidebar-usage")[0]!;
+      meters.forEach((rect, index) => {
+        expect(rect.left).toBe(meters[0]!.left);
+        expect(rect.right).toBe(meters[0]!.right);
+        expect(rect.width).toBeGreaterThanOrEqual(16);
+        if (index > 0) expect(rect.top).toBeGreaterThanOrEqual(meters[index - 1]!.bottom);
+        expect(percents[index]!.right).toBe(percents[0]!.right);
+        expect(percents[index]!.top).toBe(rect.top);
+        expect(names[index]!.getBoundingClientRect().right).toBeLessThanOrEqual(row.right);
+      });
+      expect(meters[2]!.bottom).toBeLessThanOrEqual(row.bottom);
+      // The icon of Claude's source stands once, on its first line; ChatGPT's on its own.
+      expect(rects(container, "sidebar-usage-source").map(middle)).toEqual(
+        [meters[0]!, meters[2]!].map(middle),
+      );
+    },
+  );
+
+  it("colours a meter by whose it is, however full it is", async () => {
+    const container = mount(item([CLAUDE, CHATGPT]));
+    await expect.poll(() => all(container, "sidebar-usage-meter")).toHaveLength(3);
+    const fills = all(container, "sidebar-usage-meter").map(
+      (slot) => getComputedStyle(slot.firstElementChild!.firstElementChild!).backgroundColor,
+    );
+    expect(fills).toEqual(["rgb(217, 119, 87)", "rgb(217, 119, 87)", "rgb(21, 128, 61)"]);
+  });
+
+  it("stands above a shared line and the amounts, and holds its lines for the next load", async () => {
+    const { container, render } = mountRow(
+      <View style={WIDTH_244}>{item([makeSource("31%"), CLAUDE, CHATGPT, OPENROUTER])}</View>,
+      260,
+    );
+    await expect
+      .poll(() => texts(container))
+      .toEqual(["100%", "37%", "6%", "31% 5h", "$23.54 left"]);
+    const tops = rects(container, "sidebar-usage-pinned-value").map((rect) => rect.top);
+    expect([...tops].sort((a, b) => a - b)).toEqual(tops);
+    expect(new Set(tops).size).toBe(5);
+    await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(5);
+    const settled = rects(container, "sidebar-usage")[0]!.height;
+    render(<View style={WIDTH_244}>{itemOf(LOADING_STATE)}</View>);
+    await expect.poll(() => all(container, "sidebar-usage-skeleton")).toHaveLength(1);
+    expect(rects(container, "sidebar-usage")[0]!.height).toBe(settled);
+  });
+
+  it("holds every line it takes: four meters, a wrapped shared line and wrapped amounts", async () => {
+    const shared = (key: string): PinnedUsageSource => ({
+      ...CHATGPT,
+      key,
+      meterOwner: undefined,
+      values: [meter(`${key}/5h`, 31, "5h", "default"), meter(`${key}/wk`, 62, "wk", "default")],
+    });
+    const long = (name: string) => ({
+      ...amount,
+      key: name,
+      valueText: "$1234.56",
+      shortLabel: name,
+    });
+    const amounts = { ...OPENROUTER, values: [long("today"), long("wk"), long("left")] };
+    const fiveHours = meter("claude/5h", 12, "5h", "default");
+    const claude = { ...CLAUDE, values: [fiveHours, ...CLAUDE.values] };
+    const sources = [claude, CHATGPT, shared("a"), shared("b"), shared("c"), amounts];
+    const { container, render } = mountRow(<View style={WIDTH_130}>{item(sources)}</View>, 146);
+    await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(9);
+    const settled = rects(container, "sidebar-usage")[0]!.height;
+    render(<View style={WIDTH_130}>{itemOf(LOADING_STATE)}</View>);
+    await expect.poll(() => all(container, "sidebar-usage-skeleton")).toHaveLength(1);
+    expect(rects(container, "sidebar-usage")[0]!.height).toBe(settled);
+  });
+});
+
 describe("UsageItemButton while its row resizes", () => {
   function renderItem(state: UsageSidebarItemState) {
     return (
