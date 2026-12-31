@@ -7,6 +7,7 @@ import {
   formatShortAmount,
   formatUsageAccountName,
 } from "./format";
+import type { UsageMeterOwner } from "./meter";
 import {
   displayPercent,
   resolveBalance,
@@ -50,6 +51,8 @@ export interface PinnedUsageSource {
   hasError: boolean;
   /** Its amounts stand on a line of their own under the others', each with its name (ALM-9025). */
   ownLine?: boolean;
+  /** Each of its meters stands on a line of its own, in this owner's colour (ALM-9024). */
+  meterOwner?: UsageMeterOwner;
   values: PinnedUsageValue[];
 }
 
@@ -190,6 +193,17 @@ export function choosePinnedUsageLayout(input: {
   return "wrapped";
 }
 
+/**
+ * The factory's two pools, whose meters stand one under the other, Claude's and Fable's in Claude's
+ * colour and ChatGPT's below, so each tells whose it is and is long enough to read (ALM-9024). They
+ * keep the Usage window's card order, so a pool the user drags up stands first. Every other
+ * source's meters share a line, coloured by how full they are.
+ */
+const METER_OWNERS: ReadonlyMap<string, UsageMeterOwner> = new Map([
+  ["claude-pool", "claude"],
+  ["codex-pool", "chatgpt"],
+]);
+
 function describe(entry: UsageReportEntry, windowLabel: string): string {
   return `${formatUsageAccountName(entry)} ${windowLabel}`;
 }
@@ -319,6 +333,9 @@ export function resolvePinnedUsage(
       hasAmountLine(entry.sourceId) && values.every((value) => value.meter === null)
         ? true
         : undefined,
+    meterOwner: values.every((value) => value.meter !== null)
+      ? METER_OWNERS.get(entry.sourceId)
+      : undefined,
     values,
   }));
 }

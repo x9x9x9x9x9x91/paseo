@@ -258,6 +258,12 @@ interface SummaryLine {
   layout: PinnedUsageLayout | null;
 }
 
+/** The lines the summary is known to take before its amounts are drawn: its meters' and the shared. */
+function measuredLinesOf({ sources, layout }: SummaryLine): number {
+  const { meters } = splitSources(sources);
+  return meters.reduce((count, source) => count + source.values.length, sharedLinesOf(layout));
+}
+
 type MeasuredCopy = "labels" | "compact" | "values";
 
 /** What the widths are measured for: they count only while they carry the current `measureKey`. */
@@ -516,7 +522,7 @@ function isLaidOut(
   sources: readonly PinnedUsageSource[],
   layout: PinnedUsageLayout | null,
 ): boolean {
-  return layout !== null || sources.every((source) => source.ownLine);
+  return layout !== null || splitSources(sources).shared.length === 0;
 }
 
 /**
@@ -552,7 +558,7 @@ function useShownSummary(
   const { amountLines, onAmountsLayout } = useAmountLines(line);
   let settledLines: UsageSummaryLines | null =
     finalLine && amountLines !== null
-      ? Math.min(sharedLinesOf(finalLine.layout) + amountLines, MAX_RESERVED_LINES)
+      ? Math.min(measuredLinesOf(finalLine) + amountLines, MAX_RESERVED_LINES)
       : null;
   if (state.kind === "entry") settledLines = 1;
   useEffect(() => {
@@ -560,7 +566,7 @@ function useShownSummary(
   }, [rememberLines, settledLines]);
   let lines = reservedLines;
   if (state.kind === "entry") lines = 1;
-  else if (line) lines = sharedLinesOf(line.layout) + (amountLines ?? 1);
+  else if (line) lines = measuredLinesOf(line) + (amountLines ?? 1);
   return { line, lines, onAmountsLayout };
 }
 
@@ -575,20 +581,26 @@ function UsageSummaryLine({
   lines: UsageSummaryLines;
   onAmountsLayout: (event: LayoutChangeEvent) => void;
 }) {
-  const { shared, amounts } = useMemo(() => splitSources(line?.sources ?? NO_SOURCES), [line]);
+  const { meters, shared, amounts } = useMemo(
+    () => splitSources(line?.sources ?? NO_SOURCES),
+    [line],
+  );
   const reserved = useMemo(() => ({ minHeight: linesHeight(lines) }), [lines]);
   const wrapped = line?.layout === "wrapped" || (line === null && lines === 2);
-  if (amounts.length > 0) {
+  if (meters.length > 0 || amounts.length > 0) {
     return (
       <View style={styles.stack} onLayout={measure.onAvailableLayout} pointerEvents="none">
+        {meters.length > 0 ? <UsageMeterLines sources={meters} /> : null}
         {line?.layout ? (
           <View style={[wrapped ? styles.wrappedLine : styles.line, styles.stacked]}>
             <PinnedUsageLine sources={shared} layout={line.layout} />
           </View>
         ) : null}
-        <View style={styles.amounts} onLayout={onAmountsLayout} testID="sidebar-usage-amounts">
-          <UsageAmounts sources={amounts} />
-        </View>
+        {amounts.length > 0 ? (
+          <View style={styles.amounts} onLayout={onAmountsLayout} testID="sidebar-usage-amounts">
+            <UsageAmounts sources={amounts} />
+          </View>
+        ) : null}
       </View>
     );
   }
@@ -604,15 +616,83 @@ function UsageSummaryLine({
   );
 }
 
-/** The sources that share the summary's line, and those whose amounts have lines of their own. */
+/**
+ * The sources whose meters have a line each, those that share the summary's line, and those whose
+ * amounts have lines of their own, in the order they stand.
+ */
 function splitSources(sources: readonly PinnedUsageSource[]): {
+  meters: readonly PinnedUsageSource[];
   shared: readonly PinnedUsageSource[];
   amounts: readonly PinnedUsageSource[];
 } {
+  const meters = sources.filter((source) => source.meterOwner);
   const amounts = sources.filter((source) => source.ownLine);
-  if (amounts.length === 0) return { shared: sources, amounts };
-  return { shared: sources.filter((source) => !source.ownLine), amounts };
+  if (meters.length + amounts.length === 0) return { meters, shared: sources, amounts };
+  return {
+    meters,
+    shared: sources.filter((source) => !source.meterOwner && !source.ownLine),
+    amounts,
+  };
 }
+
+/**
+ * A line per meter, in its owner's colour: the source's icon on its first line, the meter, its
+ * percent and its short name. Drawn as columns, so the meters start and end together and the
+ * percents align whatever each line's text measures.
+ */
+const UsageMeterLines = memo(function UsageMeterLines({
+  sources,
+}: {
+  sources: readonly PinnedUsageSource[];
+}) {
+  const lines = sources.flatMap((source) =>
+    source.values.map((value, index) => ({ source, value, first: index === 0 })),
+  );
+  return (
+    <View style={styles.meterLines} testID="sidebar-usage-meter-lines">
+      <View style={styles.meterColumn}>
+        {lines.map(({ source, value, first }) => (
+          <View key={value.key} style={styles.group}>
+            {first ? <PinnedSourceMark source={source} /> : null}
+          </View>
+        ))}
+      </View>
+      <View style={[styles.meterColumn, styles.meterColumnFill, styles.iconGap]}>
+        {lines.map(({ source, value }) => (
+          <View key={value.key} style={styles.meterLine} testID="sidebar-usage-meter">
+            {value.meter ? (
+              <UsageMeter
+                percent={value.meter.percent}
+                tone={value.meter.tone}
+                owner={source.meterOwner}
+              />
+            ) : null}
+          </View>
+        ))}
+      </View>
+      <View style={[styles.meterColumn, styles.percentColumn, styles.valueGap]}>
+        {lines.map(({ value }) => (
+          <View key={value.key} style={styles.group}>
+            <PinnedValueText value={value} suffix="" />
+          </View>
+        ))}
+      </View>
+      <View style={[styles.meterColumn, styles.nameGap]}>
+        {lines.map(({ value }) => (
+          <View key={value.key} style={styles.group}>
+            <Text
+              style={[styles.value, styles.valueLabel]}
+              numberOfLines={1}
+              testID="sidebar-usage-meter-name"
+            >
+              {value.shortLabel}
+            </Text>
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+});
 
 /**
  * The amounts under the summary's line, each with its name: where they do not fit beside each
@@ -720,8 +800,9 @@ function UsageSummaryMeasureCopies({
  * balance "$14/$50 extra". Off-screen copies measure the line with full labels, bare period
  * shorthands, and values alone; the richest layout that fits is shown, and what it leaves out takes
  * no space at all. When even the values alone overflow, they wrap onto a second line, each account
- * whole. A source of `ownLine` stands below that line and is measured with none of it. Until a
- * summary is final, the loading line holds the row (see `useShownSummary`).
+ * whole. A source of `meterOwner` stands above that line and one of `ownLine` below it, neither
+ * measured with it. Until a summary is final, the loading line holds the row (see
+ * `useShownSummary`).
  */
 export const UsageItemButton = memo(function UsageItemButton({
   label,
@@ -972,11 +1053,31 @@ const styles = StyleSheet.create((theme) => ({
     maxHeight: 2 * SUMMARY_LINE_HEIGHT + SUMMARY_ROW_GAP,
     overflow: "hidden",
   },
-  // The shared line above, the lines of amounts below.
+  // The lines of meters, the shared line, the lines of amounts.
   stack: {
     flex: 1,
     minWidth: 0,
     rowGap: SUMMARY_ROW_GAP,
+  },
+  meterLines: {
+    flexDirection: "row",
+  },
+  meterColumn: {
+    rowGap: SUMMARY_ROW_GAP,
+  },
+  meterColumnFill: {
+    flex: 1,
+    minWidth: MIN_METER_WIDTH,
+  },
+  meterLine: {
+    height: SUMMARY_LINE_HEIGHT,
+    justifyContent: "center",
+  },
+  percentColumn: {
+    alignItems: "flex-end",
+  },
+  nameGap: {
+    marginLeft: theme.spacing[1],
   },
   // In the stack a line takes its own height; its share of the row is the stack's.
   stacked: {
