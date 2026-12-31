@@ -105,7 +105,12 @@ export function useUsageHostSelection(): {
   );
   const serverId = resolveUsageModalHostId({
     ...choice,
-    activeServerId: openedOn ?? sidebarHost.serverId,
+    // The host it opened on while that one reports usage, then the sidebar row's.
+    activeServerId: resolveUsageHostId({
+      pickedServerId: openedOn,
+      activeServerId: sidebarHost.serverId,
+      hosts: choice.hosts,
+    }),
   });
   return { serverId, connectedHosts, select };
 }

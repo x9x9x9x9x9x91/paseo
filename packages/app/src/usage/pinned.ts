@@ -58,7 +58,7 @@ export type UsageSidebarItemState =
   | { kind: "entry" };
 
 export function resolveUsageSidebarItem(input: {
-  /** No host reports usage yet, and one is still connecting. */
+  /** A host still connecting, or a report list still loading, may change which host is read. */
   hostPending: boolean;
   /** The host's report list has loaded once, or there is nothing to load. */
   reportsSettled: boolean;
