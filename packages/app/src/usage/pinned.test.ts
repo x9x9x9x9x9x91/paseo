@@ -616,11 +616,12 @@ describe("pinned balances", () => {
       ...report({ sourceId, sourceLabel: "OpenRouter", windows: [] }),
       report: { status: "error", error: "Could not be read" },
     });
+    const words = (value: PinnedUsageValue) => value.shortLabel;
     const shown = (sourceId: string, pins: UsagePin[] | null) =>
       resolvePinnedUsage([failed(sourceId)], preferences(pins)).map((source) => [
         source.ownLine,
         source.hasError,
-        source.values.map((value) => value.shortLabel),
+        source.values.map(words),
       ]);
     const said = [[true, true, ["Unable to refresh usage"]]];
     expect(shown("openrouter-account", null)).toEqual(said);
