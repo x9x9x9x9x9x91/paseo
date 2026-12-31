@@ -326,6 +326,9 @@ export function useUsageReportLists(input: {
       queryFn: () => listReports(queryClient, serverId),
       dataShape: "value",
       staleTimeMs: REPORTS_STALE_TIME_MS,
+      // Kept while another host is shown, so coming back to a host with nothing pinned, however
+      // late, chooses at once instead of dropping the summary for a placeholder (ALM-9023).
+      gcTime: Infinity,
       refetchOnMount: true,
       refetchInterval: shouldPoll ? pollDelay : false,
     })),
