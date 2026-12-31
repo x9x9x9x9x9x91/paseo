@@ -10,8 +10,8 @@ import { createValidatedPersistStorage } from "@/storage/validated-persist-stora
  */
 export type UsageSummaryLines = number;
 
-/** The most a placeholder reserves: three lines of meters and three of amounts. */
-export const MAX_RESERVED_LINES = 6;
+/** The most a placeholder reserves: three lines of meters, two of shared values, three of amounts. */
+export const MAX_RESERVED_LINES = 8;
 
 const PersistedSummaryLinesSchema = z.object({
   lines: z.number().int().min(1).max(MAX_RESERVED_LINES),

@@ -672,19 +672,22 @@ const UsageMeterLines = memo(function UsageMeterLines({
       </View>
       <View style={[styles.meterColumn, styles.percentColumn, styles.valueGap]}>
         {lines.map(({ value }) => (
-          <PinnedValueText key={value.key} value={value} suffix="" />
+          <View key={value.key} style={styles.group}>
+            <PinnedValueText value={value} suffix="" />
+          </View>
         ))}
       </View>
       <View style={[styles.meterColumn, styles.nameGap]}>
         {lines.map(({ value }) => (
-          <Text
-            key={value.key}
-            style={[styles.value, styles.valueLabel]}
-            numberOfLines={1}
-            testID="sidebar-usage-meter-name"
-          >
-            {value.shortLabel}
-          </Text>
+          <View key={value.key} style={styles.group}>
+            <Text
+              style={[styles.value, styles.valueLabel]}
+              numberOfLines={1}
+              testID="sidebar-usage-meter-name"
+            >
+              {value.shortLabel}
+            </Text>
+          </View>
         ))}
       </View>
     </View>
