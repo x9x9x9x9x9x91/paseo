@@ -4,6 +4,7 @@ import {
   canPinBalance,
   choosePinnedUsageLayout,
   resolvePinnedUsage,
+  resolvePinnedUsageHost,
   resolveUsageSidebarItem,
   type PinnedUsageSource,
   type PinnedUsageValue,
@@ -676,5 +677,49 @@ describe("pinned balances", () => {
     expect(
       resolvePinnedUsage([codexCredits], preferences([{ sourceId: "codex", balanceId: "empty" }])),
     ).toEqual([]);
+  });
+});
+
+describe("resolvePinnedUsageHost", () => {
+  const host = (serverId: string, settled: boolean, hasPinned: boolean) => ({
+    serverId,
+    settled,
+    hasPinned,
+  });
+  const choose = (
+    preferred: ReturnType<typeof host>,
+    others: ReturnType<typeof host>[],
+    othersConnecting = false,
+  ) => resolvePinnedUsageHost({ preferred, others, othersConnecting });
+
+  it("keeps the preferred host while it has a pinned value, even before its list has loaded", () => {
+    const others = [host("b", true, true)];
+    expect(choose(host("a", true, true), others)).toEqual({ serverId: "a", pending: false });
+    expect(choose(host("a", false, true), others)).toEqual({ serverId: "a", pending: false });
+  });
+
+  it("waits for the preferred host's list before it looks at another host", () => {
+    expect(choose(host("a", false, false), [host("b", true, true)])).toEqual({
+      serverId: "a",
+      pending: true,
+    });
+  });
+
+  it("reads the first other host with a pinned value when the preferred one has none", () => {
+    expect(
+      choose(host("a", true, false), [
+        host("b", false, false),
+        host("c", true, true),
+        host("d", true, true),
+      ]),
+    ).toEqual({ serverId: "c", pending: false });
+  });
+
+  it("waits while another host may still have a pinned value, then stays on the preferred one", () => {
+    const empty = host("a", true, false);
+    expect(choose(empty, [host("b", false, false)])).toEqual({ serverId: "a", pending: true });
+    expect(choose(empty, [], true)).toEqual({ serverId: "a", pending: true });
+    expect(choose(empty, [host("b", true, false)])).toEqual({ serverId: "a", pending: false });
+    expect(choose(empty, [])).toEqual({ serverId: "a", pending: false });
   });
 });

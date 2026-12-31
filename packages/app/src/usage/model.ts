@@ -348,9 +348,10 @@ export interface UsageHostChoice {
 }
 
 /**
- * The host the sidebar Usage row reads: the picked host, else the active workspace's host, else the
- * first host. Each only while it reports usage. Connected hosts come first; while none of them
- * reports usage the row stays with a host that is away and shows what was last read from it.
+ * The host the sidebar Usage row prefers: the picked host, else the active workspace's host, else
+ * the first host. Each only while it reports usage. Connected hosts come first; while none of them
+ * reports usage the row stays with a host that is away and shows what was last read from it. A host
+ * not picked gives way to another when it has nothing pinned to show (`resolvePinnedUsageHost`).
  */
 export function resolveUsageHostId(choice: UsageHostChoice): string | null {
   const reporting = choice.hosts.filter((host) => host.supportsUsage);

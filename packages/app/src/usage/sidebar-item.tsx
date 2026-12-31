@@ -72,11 +72,9 @@ function useUsageSidebarItemState(): UsageSidebarItemState {
   const { t } = useTranslation();
   const active = useRetainedPanelActive();
   const isAppVisible = useAppVisible();
-  const host = useSidebarUsageHost();
-  const { reports, settled } = useUsageHostReports({
-    serverId: host.serverId,
-    shouldPoll: active && isAppVisible,
-  });
+  const shouldPoll = active && isAppVisible;
+  const host = useSidebarUsageHost({ shouldPoll });
+  const { reports, settled } = useUsageHostReports({ serverId: host.serverId, shouldPoll });
   const { preferences } = useUsageDisplay(reports);
   const sources = useMemo(
     () => resolvePinnedUsage(reports, preferences, t),
