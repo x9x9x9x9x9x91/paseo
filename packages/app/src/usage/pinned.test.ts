@@ -600,10 +600,7 @@ describe("pinned balances", () => {
       resolvePinnedUsage(
         [codexCredits, account("openrouter-account"), account("openrouter-host")],
         preferences(pins),
-      ).map((source) => [
-        source.ownLine ?? false,
-        source.values.map(words),
-      ]);
+      ).map((source) => [source.ownLine ?? false, source.values.map(words)]);
     expect(shown(null)).toEqual([
       [false, ["12% wk"]],
       [true, ["$1.75 today", "$6.50 wk", "$23.54 left"]],

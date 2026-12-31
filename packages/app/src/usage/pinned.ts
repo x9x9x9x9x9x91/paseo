@@ -290,9 +290,10 @@ export function resolvePinnedUsage(
     icon: entry.icon ?? null,
     tag: tags.get(entry.id) ?? null,
     hasError: entry.report.status === "error",
-    ...(hasAmountLine(entry.sourceId) && values.every((value) => value.meter === null)
-      ? { ownLine: true }
-      : {}),
+    ownLine:
+      hasAmountLine(entry.sourceId) && values.every((value) => value.meter === null)
+        ? true
+        : undefined,
     values,
   }));
 }
