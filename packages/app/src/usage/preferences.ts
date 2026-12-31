@@ -102,6 +102,17 @@ export function sameUsagePin(a: UsagePin, b: UsagePin): boolean {
   return !isWindowPin(b) && a.balanceId === b.balanceId;
 }
 
+/**
+ * Sources whose amounts stand in the summary without a pin, on a line of their own (ALM-9025). A
+ * window says so itself with `summary`, which the daemon's report has no field for on a balance,
+ * and the fork changes no daemon file. Every other source's balances show only once pinned.
+ */
+const AMOUNT_LINE_SOURCES: ReadonlySet<string> = new Set(["openrouter-account"]);
+
+export function hasAmountLine(sourceId: string): boolean {
+  return AMOUNT_LINE_SOURCES.has(sourceId);
+}
+
 /** The only owner of default and customized pin selection, shared by every usage surface. */
 export function effectiveUsagePins(
   preferences: UsagePreferences,
@@ -118,6 +129,11 @@ export function effectiveUsagePins(
     const marked = withPercent.filter((window) => window.summary);
     for (const window of marked.length > 0 ? marked : withPercent.slice(0, 1)) {
       const pin = { sourceId: entry.sourceId, windowId: window.id };
+      if (!pins.some((existing) => sameUsagePin(existing, pin))) pins.push(pin);
+    }
+    if (!hasAmountLine(entry.sourceId)) continue;
+    for (const balance of snapshot.report.balances ?? []) {
+      const pin = { sourceId: entry.sourceId, balanceId: balance.id };
       if (!pins.some((existing) => sameUsagePin(existing, pin))) pins.push(pin);
     }
   }

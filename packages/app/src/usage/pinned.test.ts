@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_USAGE_PREFERENCES, type UsagePreferences } from "./preferences";
+import { DEFAULT_USAGE_PREFERENCES, type UsagePin, type UsagePreferences } from "./preferences";
 import {
   canPinBalance,
   choosePinnedUsageLayout,
@@ -585,6 +585,50 @@ describe("pinned balances", () => {
     expect(
       windows([claudeWithExtra, codexCredits], preferences(null)).map((item) => item.key),
     ).toEqual(["claude:default/five-hour", "codex:default/weekly"]);
+  });
+
+  it("shows OpenRouter's amounts without a pin, on a line of their own (ALM-9025)", () => {
+    const balances = [
+      { id: "today", label: "Spent today (UTC)", shortLabel: "today", used: 1.75, unit: "usd" },
+      { id: "week", label: "Spent this week (UTC)", shortLabel: "wk", used: 6.5, unit: "usd" },
+      { id: "left", label: "Credit left", shortLabel: "left", remaining: 23.54, unit: "usd" },
+    ] satisfies UsageBalance[];
+    const account = (sourceId: string) =>
+      report({ sourceId, sourceLabel: "OpenRouter", windows: [], balances });
+    const words = (value: PinnedUsageValue) => `${value.valueText} ${value.shortLabel}`;
+    const shown = (pins: UsagePin[] | null) =>
+      resolvePinnedUsage(
+        [codexCredits, account("openrouter-account"), account("openrouter-host")],
+        preferences(pins),
+      ).map((source) => [source.ownLine ?? false, source.values.map(words)]);
+    expect(shown(null)).toEqual([
+      [false, ["12% wk"]],
+      [true, ["$1.75 today", "$6.50 wk", "$23.54 left"]],
+    ]);
+    expect(shown([{ sourceId: "openrouter-account", balanceId: "left" }])).toEqual([
+      [true, ["$23.54 left"]],
+    ]);
+    expect(shown([])).toEqual([]);
+  });
+
+  it("says on that line that a read failed when no earlier one is kept (ALM-9025)", () => {
+    const failed = (sourceId: string): UsageReportEntry => ({
+      ...report({ sourceId, sourceLabel: "OpenRouter", windows: [] }),
+      report: { status: "error", error: "Could not be read" },
+    });
+    const words = (value: PinnedUsageValue) => value.shortLabel;
+    const shown = (sourceId: string, pins: UsagePin[] | null) =>
+      resolvePinnedUsage([failed(sourceId)], preferences(pins)).map((source) => [
+        source.ownLine,
+        source.hasError,
+        source.values.map(words),
+      ]);
+    const said = [[true, true, ["Unable to refresh usage"]]];
+    expect(shown("openrouter-account", null)).toEqual(said);
+    const left = [{ sourceId: "openrouter-account", balanceId: "left" }];
+    expect(shown("openrouter-account", left)).toEqual(said);
+    expect(shown("openrouter-account", [{ sourceId: "codex", windowId: "weekly" }])).toEqual([]);
+    expect(shown("openrouter-host", null)).toEqual([]);
   });
 
   it("shows a pinned balance after its source's windows, with its amount and no meter", () => {

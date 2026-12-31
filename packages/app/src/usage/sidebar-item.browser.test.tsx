@@ -18,6 +18,7 @@ interface Mounted {
 const mounted: Mounted[] = [];
 
 const WIDTH_244 = { width: 244 };
+const WIDTH_130 = { width: 130 };
 const WIDTH_90 = { width: 90 };
 const NOOP = () => {};
 
@@ -347,6 +348,125 @@ function summaryText(container: HTMLElement): string {
 function summaryMeterCount(container: HTMLElement): number {
   return container.querySelectorAll('[data-testid="sidebar-usage-meter"]').length;
 }
+
+describe("UsageItemButton with a source's amounts on their own line (ALM-9025)", () => {
+  const amount = (id: string, valueText: string, shortLabel: string) => ({
+    key: `openrouter/${id}`,
+    label: id,
+    valueText,
+    shortLabel,
+    compactLabel: "",
+    meter: null,
+  });
+  const OPENROUTER: PinnedUsageSource = {
+    key: "openrouter:account",
+    icon: null,
+    tag: null,
+    hasError: false,
+    ownLine: true,
+    values: [
+      amount("today", "$1.75", "today"),
+      amount("week", "$6.50", "wk"),
+      amount("left", "$23.54", "left"),
+    ],
+  };
+  const summary = (sources: PinnedUsageSource[]): UsageSidebarItemState => ({
+    kind: "summary",
+    sources,
+    complete: true,
+  });
+  const WITH_BAR = summary([makeSource("31%"), OPENROUTER]);
+  const ALONE = summary([OPENROUTER]);
+  const WITH_FAILED = summary([
+    makeSource("31%"),
+    {
+      ...OPENROUTER,
+      hasError: true,
+      values: [{ ...amount("failed", "", "Unable to refresh usage"), label: "OpenRouter" }],
+    },
+  ]);
+  const item = (state: UsageSidebarItemState) => (
+    <UsageItemButton label="Usage" state={state} errorLabel="Error" onPress={NOOP} />
+  );
+  const all = (container: HTMLElement, id: string) =>
+    Array.from(container.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`));
+  const texts = (container: HTMLElement) =>
+    all(container, "sidebar-usage-pinned-value").map((value) => value.textContent);
+  const height = (container: HTMLElement) =>
+    all(container, "sidebar-usage")[0]!.getBoundingClientRect().height;
+  const AMOUNTS = ["$1.75 today", "$6.50 wk", "$23.54 left"];
+
+  it("keeps the meter's line as it is and puts every named amount below it", async () => {
+    const container = mount(item(WITH_BAR));
+    await expect.poll(() => texts(container)).toEqual(["31% 5h", ...AMOUNTS]);
+    expect(all(container, "sidebar-usage-meter")).toHaveLength(1);
+    const [bar, ...amounts] = all(container, "sidebar-usage-pinned-value").map((value) =>
+      value.getBoundingClientRect(),
+    );
+    for (const rect of amounts) expect(rect.top).toBeGreaterThanOrEqual(bar!.bottom);
+    await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(2);
+  });
+
+  const expectNothingCut = (container: HTMLElement) => {
+    const row = all(container, "sidebar-usage")[0]!.getBoundingClientRect();
+    for (const value of all(container, "sidebar-usage-pinned-value")) {
+      const rect = value.getBoundingClientRect();
+      expect(rect.right).toBeLessThanOrEqual(row.right);
+      expect(rect.bottom).toBeLessThanOrEqual(row.bottom);
+      expect(value.scrollWidth).toBeLessThanOrEqual(value.clientWidth);
+    }
+  };
+
+  it("wraps the amounts in a narrow row, none cut off or without its name", async () => {
+    const { container } = mountRow(<View style={WIDTH_130}>{item(WITH_BAR)}</View>, 146);
+    await expect.poll(() => texts(container)).toEqual(["31% 5h", ...AMOUNTS]);
+    expectNothingCut(container);
+    await expect.poll(() => useUsageSummaryLines.getState().lines).toBeGreaterThan(2);
+  });
+
+  it.each([
+    { what: "amounts", state: WITH_BAR, box: WIDTH_244 },
+    { what: "amounts", state: WITH_BAR, box: WIDTH_130 },
+    { what: "failed words", state: WITH_FAILED, box: WIDTH_244 },
+    { what: "failed words", state: WITH_FAILED, box: WIDTH_130 },
+  ])(
+    "reserves the lines of its $what for the next load in $box.width px, so the footer stays",
+    async ({ state, box }) => {
+      const { container, render } = mountRow(
+        <View style={box}>{item(state)}</View>,
+        box.width + 16,
+      );
+      await expect.poll(() => texts(container).length).toBeGreaterThan(1);
+      const settled = height(container);
+      const drawn = Math.round((settled - 8 + 4) / 20);
+      await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(drawn);
+      render(<View style={box}>{item(LOADING_STATE)}</View>);
+      await expect.poll(() => all(container, "sidebar-usage-skeleton").length).toBe(1);
+      expect(height(container)).toBe(settled);
+    },
+  );
+
+  it.each([WIDTH_244, WIDTH_130])(
+    "shows the words of a failed read whole in $width px where there is no amount to keep",
+    async (box) => {
+      const { container } = mountRow(<View style={box}>{item(WITH_FAILED)}</View>, box.width + 16);
+      await expect.poll(() => texts(container)).toEqual(["31% 5h", "Unable to refresh usage"]);
+      expectNothingCut(container);
+      // The icons are stubs here, so the sign itself is told by the item's label alone.
+      expect(all(container, "sidebar-usage")[0]!.getAttribute("aria-label")).toBe(
+        "Usage: Claude 5h 31%, OpenRouter, Error",
+      );
+    },
+  );
+
+  it("shows the amounts alone when no meter is there, and the plain meter's line once they go", async () => {
+    const { container, render } = mountRow(<View style={WIDTH_244}>{item(ALONE)}</View>, 260);
+    await expect.poll(() => texts(container)).toEqual(AMOUNTS);
+    render(<View style={WIDTH_244}>{item(STATE_1)}</View>);
+    await expect.poll(() => texts(container)).toEqual(["31% 5h"]);
+    await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(1);
+  });
+});
 
 describe("UsageItemButton while its row resizes", () => {
   function renderItem(state: UsageSidebarItemState) {
