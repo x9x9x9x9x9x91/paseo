@@ -138,6 +138,39 @@ describe("FileHtmlPreview on desktop, past the frame URL limit", () => {
     expect(await show(page(PADDING))).toBe("new");
   });
 
+  it.each([
+    [
+      "replaces itself",
+      `document.open(); document.write('<a href="#end">to the end</a><p id="end">End</p>'); document.close();`,
+    ],
+    ["empties its head", `document.head.innerHTML = "";`],
+  ])("keeps the section links of a page that %s, as a small page does", async (_name, script) => {
+    const page = (padding: string) => `<a href="#end">to the end</a><p id="end">End</p>${padding}
+      <script>
+        addEventListener("load", () => setTimeout(() => {
+          const reply = parent.postMessage.bind(parent);
+          ${script}
+          document.querySelector("a").click();
+          setTimeout(() => reply({ result: document.querySelector(":target")?.textContent }, "*"), 100);
+        }, 0));
+      </script>`;
+
+    expect(await show(page(""))).toBe("End");
+    expect(await show(page(PADDING))).toBe("End");
+  });
+
+  it("gives a page no way to read the app's address", async () => {
+    const page = `${PADDING}<script>
+      const base = document.createElement("base");
+      base.setAttribute("href", ".");
+      const read = [base.href, document.baseURI, document.referrer, location.href];
+      document.querySelectorAll("base").forEach((element) => element.remove());
+      read.push(document.baseURI, document.createElement("a").baseURI);
+      parent.postMessage({ result: read.join(" ") }, "*");
+    </script>`;
+    expect(await show(page)).not.toContain(window.location.host);
+  });
+
   it("shows a changed page in a new frame", async () => {
     const page = (name: string) =>
       `${PADDING}<script>parent.postMessage({ result: "${name}" }, "*");</script>`;
@@ -148,15 +181,15 @@ describe("FileHtmlPreview on desktop, past the frame URL limit", () => {
     expect(previewFrame()).not.toBe(firstFrame);
   });
 
-  it("shows the page again after it reloads itself", async () => {
+  it("shows the page again after it reloads itself, still without the app's address", async () => {
     const page = `${PADDING}<script>
       addEventListener("message", () => location.reload());
-      parent.postMessage({ result: "loaded" }, "*");
+      parent.postMessage({ result: document.baseURI }, "*");
     </script>`;
-    expect(await show(page)).toBe("loaded");
+    expect(await show(page)).toBe("about:srcdoc");
 
     const reloaded = nextResult();
     previewFrame().contentWindow?.postMessage("reload", "*");
-    expect(await reloaded).toBe("loaded");
+    expect(await reloaded).toBe("about:srcdoc");
   });
 });

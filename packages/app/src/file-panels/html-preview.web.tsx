@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { isElectronRuntime } from "@/desktop/host";
 import { withPreviewCsp } from "./html-preview-csp";
@@ -55,24 +55,38 @@ export function FileHtmlPreview({ html, testID }: { html: string; testID?: strin
 }
 
 /**
- * A document too long for a frame URL, given to the frame as `srcdoc` (ALM-9069). Its base would be
- * the app's URL, so a base of our own keeps fragment links in the document. That base comes before
- * the policy, whose `base-uri` refuses every later one; the policy still precedes all of the page.
- *
- * Not a `blob:` URL: under the packaged app's `paseo:` scheme Chromium refuses its fragment links.
+ * Starts loading `source` as the frame's `srcdoc`, with `about:srcdoc` as its base. Chromium takes a
+ * srcdoc document's base from the app's document when the load starts, and the app's own would lead
+ * fragment links out of the document and tell the page the app's address. So the app's document has
+ * this base for that one step. A `<base>` in the page itself would not do: the page can remove it.
+ */
+function loadSrcdoc(frame: HTMLIFrameElement, source: string): void {
+  const base = document.createElement("base");
+  base.href = "about:srcdoc";
+  document.head.prepend(base);
+  try {
+    frame.srcdoc = source;
+  } finally {
+    base.remove();
+  }
+}
+
+/**
+ * A document too long for a frame URL, given to the frame as `srcdoc` (ALM-9069). Not a `blob:` URL:
+ * under the packaged app's `paseo:` scheme Chromium refuses its fragment links.
  */
 function LargeHtmlPreview({ html, testID }: { html: string; testID?: string }) {
   const { t } = useTranslation();
-  const source = useMemo(
-    () => `<!doctype html><base href="about:srcdoc">${withPreviewCsp(html)}`,
-    [html],
-  );
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  useLayoutEffect(() => {
+    if (frameRef.current) loadSrcdoc(frameRef.current, withPreviewCsp(html));
+  }, [html]);
   return (
     <iframe
-      key={source}
+      key={html}
+      ref={frameRef}
       data-testid={testID}
       title={t("panels.file.filePanels.builtin.html")}
-      srcDoc={source}
       sandbox={SANDBOX}
       referrerPolicy="no-referrer"
       style={iframeStyle}
