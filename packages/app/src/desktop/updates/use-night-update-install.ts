@@ -11,12 +11,8 @@ import {
   readLocalWork,
 } from "@/desktop/updates/night-update-install";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
-import {
-  useHostRuntimeAgentDirectoryStatus,
-  useHostRuntimeIsConnected,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { useSessionStore } from "@/stores/session-store";
 
 const attemptStore = createLocalStorageNightAttemptStore();
 const logNightWait = createNightWaitLog((line) => console.info(line));
@@ -34,35 +30,47 @@ export function useNightUpdateInstall(input: {
   const localServerIdState = useLocalDaemonServerIdState();
   const localServerId =
     localServerIdState.status === "resolved" ? localServerIdState.serverId : null;
-  const isConnected = useHostRuntimeIsConnected(localServerId ?? "");
-  const directoryStatus = useHostRuntimeAgentDirectoryStatus(localServerId ?? "");
-  const localWork = useSessionStore((state) => {
-    if (localServerIdState.status !== "resolved") return "not-loaded";
-    if (localServerIdState.serverId === null) return "quiet";
-    const session = state.sessions[localServerIdState.serverId];
-    return readLocalWork({ isConnected, directoryStatus, session });
-  });
+  const localClient = useHostRuntimeClient(localServerId ?? "");
   // Kept beside the stored night so a storage that cannot be written still tries once.
   const lastAttemptNightRef = useRef<string | null>(null);
+  const isCheckingRef = useRef(false);
 
-  const tick = useStableEvent(async () => {
-    const systemIdleMs = await readDesktopSystemIdleTimeMs(invokeDesktopCommand);
-    const decision = decideNightInstall({
+  const check = async () => {
+    const due = {
       now: new Date(),
       updateMode: input.updateMode,
       status: input.status,
       readyToInstall: input.readyToInstall,
       isInstalling: input.isInstalling,
       lastAttemptNight: lastAttemptNightRef.current ?? attemptStore.read(),
-      systemIdleMs,
-      localWork,
-    });
+    };
+    // The daemon is asked only when nothing but the computer itself can hold the install back.
+    let decision = decideNightInstall({ ...due, systemIdleMs: Infinity, localWork: "quiet" });
+    if (decision.install) {
+      const hasNoDaemon =
+        localServerIdState.status === "resolved" && localServerIdState.serverId === null;
+      const localWork = hasNoDaemon ? "quiet" : await readLocalWork(localClient);
+      // Read last, so someone back at the computer during a slow answer still counts.
+      const systemIdleMs = await readDesktopSystemIdleTimeMs(invokeDesktopCommand);
+      decision = decideNightInstall({ ...due, systemIdleMs, localWork });
+    }
     logNightWait(decision);
     if (!decision.install) return;
     lastAttemptNightRef.current = decision.night;
     attemptStore.write(decision.night);
     console.info("[NightUpdate] Installing the downloaded update");
     await input.installUpdate();
+  };
+
+  const tick = useStableEvent(async () => {
+    // A slow answer can outlast the minute; two checks at once could both install.
+    if (isCheckingRef.current) return;
+    isCheckingRef.current = true;
+    try {
+      await check();
+    } finally {
+      isCheckingRef.current = false;
+    }
   });
 
   const isWaitingForNight =

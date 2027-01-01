@@ -1,7 +1,6 @@
 import { isAgentBusy } from "@getpaseo/protocol/agent-state-bucket";
 import type { DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
 import type { DesktopAppUpdateStatus } from "@/desktop/updates/desktop-app-updater";
-import type { HostRuntimeAgentDirectoryStatus } from "@/runtime/host-runtime";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 
 /**
@@ -24,6 +23,7 @@ export const NIGHT_INSTALL_END_HOUR = 8;
 export const NIGHT_INSTALL_QUIET_MS = 10 * 60 * 1000;
 export const NIGHT_INSTALL_POLL_MS = 60 * 1000;
 
+const LOCAL_WORK_PAGE_LIMIT = 200;
 const LAST_ATTEMPT_STORAGE_KEY = "paseo:night-update-install:last-attempt-night";
 
 type WorkspaceStatus = WorkspaceDescriptor["status"];
@@ -32,7 +32,12 @@ type WorkspaceStatus = WorkspaceDescriptor["status"];
 const QUIET_WORKSPACE_STATUSES: ReadonlySet<WorkspaceStatus> = new Set(["done", "attention"]);
 
 /** What keeps this computer's daemon from being stopped: nothing ("quiet"), or the first thing found. */
-export type LocalWork = "quiet" | "not-loaded" | "chat-busy" | `workspace-${WorkspaceStatus}`;
+export type LocalWork =
+  | "quiet"
+  | "not-loaded"
+  | "chat-busy"
+  | "background-helper"
+  | `workspace-${WorkspaceStatus}`;
 
 export interface NightInstallInput {
   now: Date;
@@ -73,51 +78,79 @@ export function isInNightWindow(date: Date): boolean {
   return hour >= NIGHT_INSTALL_START_HOUR && hour < NIGHT_INSTALL_END_HOUR;
 }
 
-export interface LocalDirectory {
-  isConnected: boolean;
-  directoryStatus: HostRuntimeAgentDirectoryStatus;
-  session:
-    | {
-        hasHydratedAgents: boolean;
-        hasListedWorkspaces: boolean;
-        agents: ReadonlyMap<
-          string,
-          Pick<Agent, "status" | "archivedAt" | "backgroundWork" | "waitingOn">
-        >;
-        workspaces: ReadonlyMap<string, Pick<WorkspaceDescriptor, "status">>;
-      }
-    | undefined;
+interface LocalWorkPage<Entry> {
+  entries: readonly Entry[];
+  pageInfo: { hasMore?: boolean; nextCursor?: string | null };
+}
+
+interface LocalWorkQuery {
+  includeBackground?: boolean;
+  page: { limit: number; cursor?: string };
+}
+
+export type LocalWorkAgent = Pick<Agent, "id" | "status" | "backgroundWork" | "waitingOn"> & {
+  background?: boolean;
+};
+
+/** The daemon client's calls {@link readLocalWork} makes. */
+export interface LocalWorkClient {
+  supportsBackgroundWorkspaces(): boolean;
+  fetchAgents(
+    query: LocalWorkQuery & { scope: "active" },
+  ): Promise<LocalWorkPage<{ agent: LocalWorkAgent }>>;
+  fetchWorkspaces(query: LocalWorkQuery): Promise<LocalWorkPage<{ status: WorkspaceStatus }>>;
+  listProviderSubagents(parentAgentId: string): Promise<{ subagents: { status: string }[] }>;
+}
+
+async function readAllPages<Entry>(
+  readPage: (page: LocalWorkQuery["page"]) => Promise<LocalWorkPage<Entry>>,
+): Promise<Entry[]> {
+  const entries: Entry[] = [];
+  let cursor: string | undefined;
+  do {
+    const payload = await readPage({ limit: LOCAL_WORK_PAGE_LIMIT, ...(cursor ? { cursor } : {}) });
+    entries.push(...payload.entries);
+    cursor = (payload.pageInfo.hasMore && payload.pageInfo.nextCursor) || undefined;
+  } while (cursor);
+  return entries;
 }
 
 /**
- * What is live on this computer's daemon (ALM-9068). A chat that waits for its own helpers or a
- * workflow is idle and does not say what it waits on; only its workspace's status counts those.
+ * What is live on this computer's daemon (ALM-9068), asked of the daemon itself: the lists the app
+ * holds can be from before a lost connection. No client or a failed read says nothing.
+ *
+ * A chat that waits for its own helpers or a workflow is idle and does not say what it waits on.
+ * Its workspace's status counts those, but not a background chat's, whose helpers are asked for.
  * An unread error or an open question outranks a running helper in that status and may hide one,
- * so both hold the install back. Lists that are not loaded from the connected daemon say nothing:
- * they may be empty or stale.
+ * so both hold the install back.
  */
-export function readLocalWork({
-  isConnected,
-  directoryStatus,
-  session,
-}: LocalDirectory): LocalWork {
-  if (
-    !isConnected ||
-    directoryStatus !== "ready" ||
-    !session?.hasHydratedAgents ||
-    !session.hasListedWorkspaces
-  ) {
-    return "not-loaded";
-  }
-  for (const agent of session.agents.values()) {
-    if (!agent.archivedAt && (agent.status === "initializing" || isAgentBusy(agent))) {
+export async function readLocalWork(client: LocalWorkClient | null): Promise<LocalWork> {
+  if (!client) return "not-loaded";
+  const background = client.supportsBackgroundWorkspaces() ? { includeBackground: true } : {};
+  try {
+    const agents = await readAllPages((page) =>
+      client.fetchAgents({ scope: "active", ...background, page }),
+    );
+    if (agents.some(({ agent }) => agent.status === "initializing" || isAgentBusy(agent))) {
       return "chat-busy";
     }
+    const workspaces = await readAllPages((page) =>
+      client.fetchWorkspaces({ ...background, page }),
+    );
+    const live = workspaces.find(({ status }) => !QUIET_WORKSPACE_STATUSES.has(status));
+    if (live) return `workspace-${live.status}`;
+    const helpers = await Promise.all(
+      agents
+        .filter(({ agent }) => agent.background)
+        .map(({ agent }) => client.listProviderSubagents(agent.id)),
+    );
+    const isHelperRunning = helpers.some(({ subagents }) =>
+      subagents.some(({ status }) => status === "running"),
+    );
+    return isHelperRunning ? "background-helper" : "quiet";
+  } catch {
+    return "not-loaded";
   }
-  for (const workspace of session.workspaces.values()) {
-    if (!QUIET_WORKSPACE_STATUSES.has(workspace.status)) return `workspace-${workspace.status}`;
-  }
-  return "quiet";
 }
 
 export function decideNightInstall(input: NightInstallInput): NightInstallDecision {
@@ -148,9 +181,11 @@ function describeNightWait(decision: NightInstallDecision): string | null {
     case "in-use":
       return "the computer is in use";
     case "not-loaded":
-      return "the chats on this computer are not loaded";
+      return "the chats on this computer could not be read";
     case "chat-busy":
       return "a chat is at work or waits for something it started";
+    case "background-helper":
+      return "a background chat's helper is running";
     default:
       return `a workspace's status is ${decision.reason.slice("workspace-".length)}`;
   }

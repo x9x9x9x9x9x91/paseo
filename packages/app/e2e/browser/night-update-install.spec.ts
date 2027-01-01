@@ -40,3 +40,37 @@ test("the night install waits for an idle chat's running helper, then installs o
     await lead.cleanup();
   }
 });
+
+test("the night install waits for an idle background chat's helper, which no workspace shows", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const lines = collectNightUpdateLog(page);
+  await installNightUpdateHost(page);
+  const lead = await createProviderSubagentArchiveWorkspace(page);
+  try {
+    const { client, repoPath, workspaceId } = lead.workspace;
+    const hidden = await client.createAgent({
+      provider: "provider-subagent-archive-test",
+      cwd: repoPath,
+      workspaceId,
+      title: "Background lead",
+      background: true,
+    });
+    await client.sendAgentMessage(hidden.id, "spawn-mixed");
+    await client.waitForFinish(hidden.id, 30_000);
+
+    await expectNightUpdateLog(
+      page,
+      lines,
+      "[NightUpdate] Waiting: a background chat's helper is running",
+    );
+    expect(await nightUpdateInstalls(page)).toBe(0);
+
+    await client.archiveAgent(hidden.id);
+    await expectNightUpdateLog(page, lines, "[NightUpdate] Installing the downloaded update");
+    expect(await nightUpdateInstalls(page)).toBe(1);
+  } finally {
+    await lead.cleanup();
+  }
+});

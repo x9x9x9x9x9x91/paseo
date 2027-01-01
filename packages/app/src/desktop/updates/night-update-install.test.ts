@@ -6,7 +6,8 @@ import {
   decideNightInstall,
   nightOf,
   readLocalWork,
-  type LocalDirectory,
+  type LocalWorkAgent,
+  type LocalWorkClient,
   type NightInstallInput,
 } from "./night-update-install";
 
@@ -104,74 +105,111 @@ describe("night update install — helpers", () => {
   });
 });
 
-type LocalSession = NonNullable<LocalDirectory["session"]>;
-type LocalAgent = LocalSession["agents"] extends ReadonlyMap<string, infer A> ? A : never;
 type LocalStatus = WorkspaceDescriptor["status"];
 
-function directory(
-  agents: LocalAgent[],
+/** A daemon that answers as the real one does: pages of `limit`, background rows only when asked. */
+function daemon(
+  agents: Array<Partial<LocalWorkAgent>>,
   statuses: LocalStatus[],
-  overrides: Partial<LocalSession> = {},
-): LocalDirectory {
+  overrides: Partial<LocalWorkClient> = {},
+): LocalWorkClient {
+  const pageOf = <Entry>(rows: Entry[], page: { limit: number; cursor?: string }) => {
+    const start = Number(page.cursor ?? 0);
+    const end = start + page.limit;
+    const hasMore = end < rows.length;
+    return {
+      entries: rows.slice(start, end),
+      pageInfo: { hasMore, nextCursor: hasMore ? String(end) : null },
+    };
+  };
+  const rows = agents.map((agent, index) => ({
+    agent: { id: `agent-${index}`, status: "idle" as const, waitingOn: 0, ...agent },
+  }));
   return {
-    isConnected: true,
-    directoryStatus: "ready",
-    session: {
-      hasHydratedAgents: true,
-      hasListedWorkspaces: true,
-      agents: new Map(agents.map((agent, index) => [`agent-${index}`, agent])),
-      workspaces: new Map(statuses.map((status, index) => [`workspace-${index}`, { status }])),
-      ...overrides,
-    },
+    supportsBackgroundWorkspaces: () => true,
+    fetchAgents: async ({ page, includeBackground }) =>
+      pageOf(
+        rows.filter(({ agent }) => includeBackground || !agent.background),
+        page,
+      ),
+    fetchWorkspaces: async ({ page }) =>
+      pageOf(
+        statuses.map((status) => ({ status })),
+        page,
+      ),
+    listProviderSubagents: async () => ({ subagents: [{ status: "completed" }] }),
+    ...overrides,
   };
 }
 
 describe("night update install — live work", () => {
-  const idle: LocalAgent = { status: "idle", waitingOn: 0 };
+  const idle = {};
 
-  it("is quiet when every chat is at rest, read or not", () => {
-    expect(readLocalWork(directory([], []))).toBe("quiet");
+  it("is quiet when every chat is at rest, read or not", async () => {
+    expect(await readLocalWork(daemon([], []))).toBe("quiet");
     expect(
-      readLocalWork(
-        directory([idle, { status: "closed" }, { status: "error" }], ["done", "attention"]),
+      await readLocalWork(
+        daemon(
+          [idle, { background: true }, { status: "closed" }, { status: "error" }],
+          ["done", "attention"],
+        ),
       ),
     ).toBe("quiet");
   });
 
-  it("counts a starting or running chat, an archived one not", () => {
-    expect(readLocalWork(directory([{ status: "initializing" }], ["done"]))).toBe("chat-busy");
-    expect(readLocalWork(directory([{ status: "running" }], ["done"]))).toBe("chat-busy");
+  it("counts a starting or running chat, a background one too", async () => {
+    expect(await readLocalWork(daemon([{ status: "initializing" }], ["done"]))).toBe("chat-busy");
+    expect(await readLocalWork(daemon([{ status: "running" }], ["done"]))).toBe("chat-busy");
     expect(
-      readLocalWork(directory([{ status: "running", archivedAt: new Date() }], ["done"])),
-    ).toBe("quiet");
+      await readLocalWork(daemon([{ status: "running", background: true }], ["done"])),
+    ).toBe("chat-busy");
   });
 
-  it("counts an idle chat that waits for a background command or another chat", () => {
-    const command: LocalAgent = { status: "idle", backgroundWork: { count: 1, runningCount: 1 } };
-    expect(readLocalWork(directory([command], ["waiting"]))).toBe("chat-busy");
-    expect(readLocalWork(directory([{ status: "idle", waitingOn: 1 }], ["waiting"]))).toBe(
-      "chat-busy",
-    );
+  it("counts an idle chat that waits for a background command or another chat", async () => {
+    const command = { waitingOn: undefined, backgroundWork: { count: 1, runningCount: 1 } };
+    expect(await readLocalWork(daemon([command], ["done"]))).toBe("chat-busy");
+    expect(await readLocalWork(daemon([{ waitingOn: 1 }], ["done"]))).toBe("chat-busy");
   });
 
   // The daemon leaves a chat's own helpers and workflows out of what the chat waits on and
   // reports them as the workspace running.
-  it("counts an idle chat whose helper or workflow runs", () => {
-    expect(readLocalWork(directory([idle, idle], ["done", "running"]))).toBe("workspace-running");
+  it("counts an idle chat whose helper or workflow runs", async () => {
+    expect(await readLocalWork(daemon([idle, idle], ["done", "running"]))).toBe(
+      "workspace-running",
+    );
   });
 
-  it("counts an unread error or an open question, which may hide a running helper", () => {
-    expect(readLocalWork(directory([idle], ["failed"]))).toBe("workspace-failed");
-    expect(readLocalWork(directory([idle], ["needs_input"]))).toBe("workspace-needs_input");
+  it("counts an idle background chat whose helper runs, which no workspace shows", async () => {
+    const client = daemon([idle, { background: true }], ["done"], {
+      listProviderSubagents: async (id) => ({
+        subagents: id === "agent-1" ? [{ status: "completed" }, { status: "running" }] : [],
+      }),
+    });
+    expect(await readLocalWork(client)).toBe("background-helper");
   });
 
-  it("does not take a list that is not loaded for a quiet one", () => {
-    const quiet = directory([], []);
-    expect(readLocalWork({ ...quiet, session: undefined })).toBe("not-loaded");
-    expect(readLocalWork({ ...quiet, isConnected: false })).toBe("not-loaded");
-    expect(readLocalWork({ ...quiet, directoryStatus: "revalidating" })).toBe("not-loaded");
-    expect(readLocalWork(directory([], [], { hasHydratedAgents: false }))).toBe("not-loaded");
-    expect(readLocalWork(directory([], [], { hasListedWorkspaces: false }))).toBe("not-loaded");
+  it("counts an unread error or an open question, which may hide a running helper", async () => {
+    expect(await readLocalWork(daemon([idle], ["failed"]))).toBe("workspace-failed");
+    expect(await readLocalWork(daemon([idle], ["needs_input"]))).toBe("workspace-needs_input");
+  });
+
+  it("reads past the first page of chats and of workspaces", async () => {
+    const quiet = Array.from({ length: 200 }, () => ({}));
+    expect(await readLocalWork(daemon([...quiet, { status: "running" }], []))).toBe("chat-busy");
+    const done = Array.from({ length: 200 }, (): LocalStatus => "done");
+    expect(await readLocalWork(daemon([], [...done, "running"]))).toBe("workspace-running");
+  });
+
+  it("does not take a daemon that is away or answers with an error for a quiet one", async () => {
+    const fail = async () => {
+      throw new Error("no answer");
+    };
+    expect(await readLocalWork(null)).toBe("not-loaded");
+    expect(await readLocalWork(daemon([], [], { fetchAgents: fail }))).toBe("not-loaded");
+    expect(await readLocalWork(daemon([], [], { fetchWorkspaces: fail }))).toBe("not-loaded");
+    expect(
+      await readLocalWork(daemon([{ background: true }], [], { listProviderSubagents: fail })),
+    ).toBe("not-loaded");
   });
 });
 
@@ -196,8 +234,8 @@ describe("night update install — log", () => {
       "[NightUpdate] Waiting: a workspace's status is running",
       "[NightUpdate] Waiting: a chat is at work or waits for something it started",
       "[NightUpdate] Waiting: the computer is in use",
-      "[NightUpdate] Waiting: the chats on this computer are not loaded",
-      "[NightUpdate] Waiting: the chats on this computer are not loaded",
+      "[NightUpdate] Waiting: the chats on this computer could not be read",
+      "[NightUpdate] Waiting: the chats on this computer could not be read",
     ]);
   });
 });
