@@ -177,6 +177,8 @@ export const TOOLS_PARTS = new Set([
   "rsync",
   "SEAT",
   "SEAT_CAP_MIN",
+  "SEAT_WAIT_MIN",
+  "seatLimitMs",
   "SEAT_START",
   "SEAT_RESULT",
   "SEAT_SCRIPT",
@@ -330,6 +332,9 @@ const HOST_REF = "refs/heads/fork-candidate";
 const SEAT = process.env.PASEO_FORK_SEAT ?? path.join(os.homedir(), ".local/bin/lane-test-seat");
 // Past the seat's own 45 min, for a cold copy's install and browser download.
 const SEAT_CAP_MIN = 60;
+// The wait in line for a box: past lane-test-seat's own 30 min, as a run that gives up starts again
+// at the back, and a busy line's longest wait was 81 min (01.01.2027, ALM-9065).
+const SEAT_WAIT_MIN = 120;
 // What the seat's run prints: its start, once a box took it, and last its result with the step
 // logs, on one line. A run with no start found no seat.
 const SEAT_START = "fork-seat-start";
@@ -1843,12 +1848,13 @@ function runHostPhase({ host, phase, runDir, timeoutMs }) {
 
 /** lane-test-seat's words for a run of the checks (seatGate) on a px box, in its copy of the build clone. */
 export function seatArgs(runName, job) {
-  const cap = String(SEAT_CAP_MIN);
   return [
     "--linux",
     "--tree",
     "--cap",
-    cap,
+    String(SEAT_CAP_MIN),
+    "--wait",
+    String(SEAT_WAIT_MIN),
     "--",
     "sh",
     "-c",
@@ -1857,6 +1863,11 @@ export function seatArgs(runName, job) {
     runName,
     JSON.stringify(job),
   ];
+}
+
+/** How long the job lets lane-test-seat run: the whole wait in line, the ship (30 min) and the cap. */
+export function seatLimitMs() {
+  return (SEAT_WAIT_MIN + 30 + SEAT_CAP_MIN) * 60_000;
 }
 
 /**
@@ -2018,7 +2029,7 @@ function seatChecks({ runDir, checks, formatOnto, major, features, seat = SEAT }
   const logFile = path.join(runDir, "seat.log");
   const notesFile = path.join(runDir, "seat-notes.log");
   const args = seatArgs(path.basename(runDir), job);
-  writeFileSync(logFile, `$ ${seat} ${args.slice(0, 5).join(" ")} ...\n`);
+  writeFileSync(logFile, `$ ${seat} ${args.slice(0, args.indexOf("--") + 1).join(" ")} ...\n`);
   const [out, notes] = [openSync(logFile, "a"), openSync(notesFile, "w")];
   let ran;
   try {
@@ -2026,7 +2037,7 @@ function seatChecks({ runDir, checks, formatOnto, major, features, seat = SEAT }
       cwd: BUILD,
       input: script,
       stdio: ["pipe", out, notes],
-      timeout: (SEAT_CAP_MIN + 30) * 60_000,
+      timeout: seatLimitMs(),
     });
   } finally {
     closeSync(out);
