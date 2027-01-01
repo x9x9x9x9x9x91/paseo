@@ -28,6 +28,7 @@ const RECENT_PERSISTENCE_MS = 30_000;
 const activePersistence = new Set<Promise<AttachmentMetadata>>();
 const persistedDuringGarbageCollection = new Set<string>();
 const recentlyPersisted = new Map<string, number>();
+let keepsRecentSaves = true;
 let pendingGarbageCollections = 0;
 let garbageCollectionTail: Promise<void> = Promise.resolve();
 let persistenceBarrier: Promise<void> | null = null;
@@ -60,6 +61,15 @@ export function startAnsweringOtherWindowSweeps(): void {
 
 /** Test-only hook: forgets the recent saves, so each test's sweep sees only its own. */
 export function __resetRecentlyPersistedForTests(): void {
+  recentlyPersisted.clear();
+}
+
+/**
+ * Test-only hook: with the keep of recent saves off, a sweep keeps only what something holds, as
+ * upstream's own tests of this file expect (ALM-9065). Either way it forgets the recent saves.
+ */
+export function __setKeepsRecentSavesForTests(keeps: boolean): void {
+  keepsRecentSaves = keeps;
   recentlyPersisted.clear();
 }
 
@@ -108,6 +118,7 @@ async function waitForActivePersistence(): Promise<void> {
 }
 
 function collectRecentlyPersistedIds(nowMs: number): string[] {
+  if (!keepsRecentSaves) return [];
   for (const [id, persistedAt] of recentlyPersisted) {
     if (nowMs - persistedAt > RECENT_PERSISTENCE_MS) recentlyPersisted.delete(id);
   }
