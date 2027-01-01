@@ -1,7 +1,5 @@
-import { useMemo } from "react";
-import { Text, View } from "react-native";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { StyleSheet } from "react-native-unistyles";
 import { isElectronRuntime } from "@/desktop/host";
 import { withPreviewCsp } from "./html-preview-csp";
 
@@ -29,34 +27,36 @@ const iframeStyle = {
   backgroundColor: "white",
 } as const;
 
-const styles = StyleSheet.create((theme) => ({
-  status: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    padding: theme.spacing[4],
-  },
-  statusText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    textAlign: "center",
-  },
-}));
+function documentUrl(html: string): string {
+  return `data:text/html;charset=utf-8,${encodeURIComponent(withPreviewCsp(html))}`;
+}
+
+/**
+ * A page that asks the app for the document with `token` and writes it in its own place. The window
+ * stays the same, so this page's policy still holds for the written document, which brings the same
+ * policy again.
+ */
+function receiverUrl(token: string): string {
+  return documentUrl(`<script>(function () {
+  function receive(event) {
+    if (event.source !== parent) return;
+    removeEventListener("message", receive);
+    document.open();
+    document.write(event.data);
+    document.close();
+  }
+  addEventListener("message", receive);
+  parent.postMessage("${token}", "*");
+})();</script>`);
+}
 
 export function FileHtmlPreview({ html, testID }: { html: string; testID?: string }) {
   const { t } = useTranslation();
   // A document URL lets the browser resolve fragment links within the preview.
   // srcDoc would inherit the app URL and navigate the frame back into Paseo.
-  const source = useMemo(
-    () => `data:text/html;charset=utf-8,${encodeURIComponent(withPreviewCsp(html))}`,
-    [html],
-  );
+  const source = useMemo(() => documentUrl(html), [html]);
   if (source.length > MAX_DESKTOP_PREVIEW_URL_LENGTH && isElectronRuntime()) {
-    return (
-      <View role="status" style={styles.status}>
-        <Text style={styles.statusText}>{t("panels.file.tooLargeToDisplay")}</Text>
-      </View>
-    );
+    return <LargeHtmlPreview html={html} testID={testID} />;
   }
   return (
     // Each document loads in a new frame. The Source view keeps this preview mounted and hidden,
@@ -67,6 +67,42 @@ export function FileHtmlPreview({ html, testID }: { html: string; testID?: strin
       data-testid={testID}
       title={t("panels.file.filePanels.builtin.html")}
       src={source}
+      sandbox={SANDBOX}
+      referrerPolicy="no-referrer"
+      style={iframeStyle}
+    />
+  );
+}
+
+/**
+ * A document too long for a frame URL, handed to a short receiver page by message (ALM-9069). Not a
+ * `blob:` URL: under the packaged app's `paseo:` scheme Chromium refuses its fragment links.
+ */
+function LargeHtmlPreview({ html, testID }: { html: string; testID?: string }) {
+  const { t } = useTranslation();
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  // Secret, as a link in the page can lead this frame to a site that must not get the document.
+  const [token] = useState(() => crypto.randomUUID());
+  const receiver = useMemo(() => receiverUrl(token), [token]);
+  // A layout effect, so the app listens before the receiver can ask. It answers every time, since a
+  // page that reloads itself starts from the receiver again.
+  useLayoutEffect(() => {
+    function sendDocument(event: MessageEvent) {
+      const frame = frameRef.current?.contentWindow;
+      if (!frame || event.source !== frame || event.data !== token) return;
+      // The sandboxed frame's origin is opaque, so no target origin can name it.
+      frame.postMessage(withPreviewCsp(html), "*");
+    }
+    window.addEventListener("message", sendDocument);
+    return () => window.removeEventListener("message", sendDocument);
+  }, [html, token]);
+  return (
+    <iframe
+      key={html}
+      ref={frameRef}
+      data-testid={testID}
+      title={t("panels.file.filePanels.builtin.html")}
+      src={receiver}
       sandbox={SANDBOX}
       referrerPolicy="no-referrer"
       style={iframeStyle}
