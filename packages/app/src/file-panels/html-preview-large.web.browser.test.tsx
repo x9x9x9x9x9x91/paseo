@@ -171,6 +171,26 @@ describe("FileHtmlPreview on desktop, past the frame URL limit", () => {
     expect(await show(page)).not.toContain(window.location.host);
   });
 
+  it("counts the encoded length, which can pass the limit where the page's own does not", async () => {
+    const page = `<!--${" ".repeat(750_000)}--><script>
+      parent.postMessage({ result: document.baseURI }, "*");
+    </script>`;
+    expect(await show(page)).toBe("about:srcdoc");
+  });
+
+  it("shows the page again after a link led to a site and back, still without the app's address", async () => {
+    const site = `data:text/html,${encodeURIComponent("<script>onload = () => setTimeout(() => history.back(), 50);</script>")}`;
+    const page = `${PADDING}<a href="${site}">site</a><script>
+      addEventListener("message", () => document.querySelector("a").click());
+      parent.postMessage({ result: document.baseURI }, "*");
+    </script>`;
+    expect(await show(page)).toBe("about:srcdoc");
+
+    const returned = nextResult();
+    previewFrame().contentWindow?.postMessage("follow the link", "*");
+    expect(await returned).toBe("about:srcdoc");
+  });
+
   it("shows a changed page in a new frame", async () => {
     const page = (name: string) =>
       `${PADDING}<script>parent.postMessage({ result: "${name}" }, "*");</script>`;
