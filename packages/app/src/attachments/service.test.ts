@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AttachmentMetadata, AttachmentStore, SaveAttachmentInput } from "@/attachments/types";
 import { __setAttachmentStoreForTests } from "./store";
 import { FileUploadTooLargeError, RELAY_UPLOAD_MAX_BYTES } from "./upload-limit";
 import {
-  __resetRecentlyPersistedForTests,
+  __setKeepsRecentSavesForTests,
   encodeAttachmentsForSend,
   garbageCollectAttachments,
   holdSavedAttachments,
@@ -62,9 +62,14 @@ function createRecordingStore(): AttachmentStore & {
 }
 
 describe("attachment service", () => {
+  // Upstream's tests sweep right after a save and expect only its holds to keep the file.
+  beforeEach(() => {
+    __setKeepsRecentSavesForTests(false);
+  });
+
   afterEach(() => {
     __setAttachmentStoreForTests(null);
-    __resetRecentlyPersistedForTests();
+    __setKeepsRecentSavesForTests(true);
   });
 
   it.each(["succeeds", "throws"])("releases saved images after a batch %s", async (outcome) => {
