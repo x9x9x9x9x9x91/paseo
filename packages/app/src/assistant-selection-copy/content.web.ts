@@ -230,6 +230,8 @@ export function createAssistantSelectionClipboardContent(
 
 /**
  * The selection as Markdown, read the same way Copy reads it, for quoting into the composer.
+ * The composer shows its source, so the quote is Copy's unescaped text/plain: an escaped "1\."
+ * would show its backslash (ALM-9068).
  *
  * Copy hands partly-selected code over bare so it pastes straight into a shell. A quote is
  * Markdown, so the code stays code: a fence when the selection spans lines of a block, a code
@@ -241,7 +243,7 @@ export function createAssistantSelectionMarkdown(selection: Selection | null): s
     return null;
   }
   if (source.kind === "markdown") {
-    return source.markdown;
+    return source.plainText;
   }
   return source.block ? fencedCode(source.code, source.language) : inlineCode(source.code);
 }

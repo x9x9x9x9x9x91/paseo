@@ -175,7 +175,7 @@ export interface SeedDaemonClient {
     agentId: string,
     predicate: (snapshot: { status: string }) => boolean,
     timeout?: number,
-  ): Promise<{ status: string }>;
+  ): Promise<{ status: string; waitingOn?: number }>;
   cancelAgent(agentId: string): Promise<void>;
   respondToPermission(
     agentId: string,
