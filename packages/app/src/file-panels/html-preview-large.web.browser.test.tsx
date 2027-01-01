@@ -62,6 +62,8 @@ describe("FileHtmlPreview on desktop, past the frame URL limit", () => {
           origin: self.origin,
           parentRefused: await refused(() => parent.document.title),
           fetchRefused: await refused(() => fetch("data:text/plain,x")),
+          base: document.baseURI,
+          referrer: document.referrer,
         } }, "*");
       })();
     </script>`;
@@ -73,6 +75,8 @@ describe("FileHtmlPreview on desktop, past the frame URL limit", () => {
       origin: "null",
       parentRefused: true,
       fetchRefused: true,
+      base: "about:srcdoc",
+      referrer: "",
     });
     expect(previewFrame().getAttribute("sandbox")).toBe("allow-scripts");
   });
@@ -94,6 +98,20 @@ describe("FileHtmlPreview on desktop, past the frame URL limit", () => {
       `<script>window.seen = []; document.write("<p>written</p>"); document.close();</script>`,
       ["written"],
     ],
+    [
+      "settles promises between the end of the page and its load events",
+      `<script>window.seen = []; let ready;
+        addEventListener("DOMContentLoaded", () => Promise.resolve().then(() => (ready = true)));
+        addEventListener("DOMContentLoaded", () => seen.push(ready ? "settled" : "not settled"));
+      </script>`,
+      ["settled"],
+    ],
+    [
+      "goes on under a Trusted Types rule of the page's own",
+      `<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'">
+       <script>window.seen = [];</script>`,
+      [],
+    ],
   ])("%s, as a small page does", async (_name, body, expected) => {
     const page = (padding: string) => `${body}${padding}<p>after</p><script>
       addEventListener("DOMContentLoaded", () => {
@@ -104,6 +122,20 @@ describe("FileHtmlPreview on desktop, past the frame URL limit", () => {
 
     expect(await show(page(""))).toEqual([...expected, "after"]);
     expect(await show(page(PADDING))).toEqual([...expected, "after"]);
+  });
+
+  it("shows only the new page when a page replaces itself while loading, as a small page does", async () => {
+    const page = (padding: string) => `<script>
+      setTimeout(() => {
+        document.open();
+        document.write("<p>new</p>");
+        document.close();
+        setTimeout(() => parent.postMessage({ result: document.body.textContent }, "*"), 100);
+      }, 0);
+    </script>${padding}<script>for (const end = Date.now() + 50; Date.now() < end; );</script><p>old</p>`;
+
+    expect(await show(page(""))).toBe("new");
+    expect(await show(page(PADDING))).toBe("new");
   });
 
   it("shows a changed page in a new frame", async () => {
@@ -126,17 +158,5 @@ describe("FileHtmlPreview on desktop, past the frame URL limit", () => {
     const reloaded = nextResult();
     previewFrame().contentWindow?.postMessage("reload", "*");
     expect(await reloaded).toBe("loaded");
-  });
-
-  it("gives the page to no other site the frame was led to", async () => {
-    const site = `<script>
-      addEventListener("message", () => parent.postMessage({ result: "got the page" }, "*"));
-      parent.postMessage("ready", "*");
-      setTimeout(() => parent.postMessage({ result: "got nothing" }, "*"), 500);
-    </script>`;
-    const url = `data:text/html,${encodeURIComponent(site)}`;
-    expect(await show(`${PADDING}<script>location.href = ${JSON.stringify(url)};</script>`)).toBe(
-      "got nothing",
-    );
   });
 });

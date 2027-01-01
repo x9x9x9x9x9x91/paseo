@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { isElectronRuntime } from "@/desktop/host";
 import { withPreviewCsp } from "./html-preview-csp";
@@ -27,50 +27,14 @@ const iframeStyle = {
   backgroundColor: "white",
 } as const;
 
-function documentUrl(html: string): string {
-  return `data:text/html;charset=utf-8,${encodeURIComponent(withPreviewCsp(html))}`;
-}
-
-/**
- * A page that asks the app for the document with `token` and writes it in its own place. The window
- * stays the same, so this page's policy still holds for the written document, which brings the same
- * policy again.
- *
- * The document has to run as it would from a URL. So it is written up to one script's end at a time,
- * each in a task of its own: promises settle between two scripts only once no script is running. The
- * methods are the prototype's, since a form named `close` hides `document.close`. And until the last
- * part is written the page's own `document.close()` does nothing, as in a document still loading.
- */
-function receiverUrl(token: string): string {
-  return documentUrl(`<script>(function () {
-  var proto = Document.prototype, open = proto.open, write = proto.write, close = proto.close;
-  var tasks = new MessageChannel(), parts;
-  function writeNext() {
-    write.call(document, parts.shift());
-    if (parts.length) return tasks.port2.postMessage(0);
-    tasks.port1.close();
-    delete document.close;
-    close.call(document);
-  }
-  function receive(event) {
-    if (event.source !== parent) return;
-    removeEventListener("message", receive);
-    parts = event.data.split(/(?<=<\\/script[^>]*>)/i);
-    open.call(document);
-    document.close = function () {};
-    tasks.port1.onmessage = writeNext;
-    writeNext();
-  }
-  addEventListener("message", receive);
-  parent.postMessage("${token}", "*");
-})();</script>`);
-}
-
 export function FileHtmlPreview({ html, testID }: { html: string; testID?: string }) {
   const { t } = useTranslation();
   // A document URL lets the browser resolve fragment links within the preview.
   // srcDoc would inherit the app URL and navigate the frame back into Paseo.
-  const source = useMemo(() => documentUrl(html), [html]);
+  const source = useMemo(
+    () => `data:text/html;charset=utf-8,${encodeURIComponent(withPreviewCsp(html))}`,
+    [html],
+  );
   if (source.length > MAX_DESKTOP_PREVIEW_URL_LENGTH && isElectronRuntime()) {
     return <LargeHtmlPreview html={html} testID={testID} />;
   }
@@ -91,34 +55,24 @@ export function FileHtmlPreview({ html, testID }: { html: string; testID?: strin
 }
 
 /**
- * A document too long for a frame URL, handed to a short receiver page by message (ALM-9069). Not a
- * `blob:` URL: under the packaged app's `paseo:` scheme Chromium refuses its fragment links.
+ * A document too long for a frame URL, given to the frame as `srcdoc` (ALM-9069). Its base would be
+ * the app's URL, so a base of our own keeps fragment links in the document. That base comes before
+ * the policy, whose `base-uri` refuses every later one; the policy still precedes all of the page.
+ *
+ * Not a `blob:` URL: under the packaged app's `paseo:` scheme Chromium refuses its fragment links.
  */
 function LargeHtmlPreview({ html, testID }: { html: string; testID?: string }) {
   const { t } = useTranslation();
-  const frameRef = useRef<HTMLIFrameElement>(null);
-  // Secret, as a link in the page can lead this frame to a site that must not get the document.
-  const [token] = useState(() => crypto.randomUUID());
-  const receiver = useMemo(() => receiverUrl(token), [token]);
-  // A layout effect, so the app listens before the receiver can ask. It answers every time, since a
-  // page that reloads itself starts from the receiver again.
-  useLayoutEffect(() => {
-    function sendDocument(event: MessageEvent) {
-      const frame = frameRef.current?.contentWindow;
-      if (!frame || event.source !== frame || event.data !== token) return;
-      // The sandboxed frame's origin is opaque, so no target origin can name it.
-      frame.postMessage(withPreviewCsp(html), "*");
-    }
-    window.addEventListener("message", sendDocument);
-    return () => window.removeEventListener("message", sendDocument);
-  }, [html, token]);
+  const source = useMemo(
+    () => `<!doctype html><base href="about:srcdoc">${withPreviewCsp(html)}`,
+    [html],
+  );
   return (
     <iframe
-      key={html}
-      ref={frameRef}
+      key={source}
       data-testid={testID}
       title={t("panels.file.filePanels.builtin.html")}
-      src={receiver}
+      srcDoc={source}
       sandbox={SANDBOX}
       referrerPolicy="no-referrer"
       style={iframeStyle}
