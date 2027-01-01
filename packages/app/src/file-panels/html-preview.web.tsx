@@ -35,15 +35,31 @@ function documentUrl(html: string): string {
  * A page that asks the app for the document with `token` and writes it in its own place. The window
  * stays the same, so this page's policy still holds for the written document, which brings the same
  * policy again.
+ *
+ * The document has to run as it would from a URL. So it is written up to one script's end at a time,
+ * each in a task of its own: promises settle between two scripts only once no script is running. The
+ * methods are the prototype's, since a form named `close` hides `document.close`. And until the last
+ * part is written the page's own `document.close()` does nothing, as in a document still loading.
  */
 function receiverUrl(token: string): string {
   return documentUrl(`<script>(function () {
+  var proto = Document.prototype, open = proto.open, write = proto.write, close = proto.close;
+  var tasks = new MessageChannel(), parts;
+  function writeNext() {
+    write.call(document, parts.shift());
+    if (parts.length) return tasks.port2.postMessage(0);
+    tasks.port1.close();
+    delete document.close;
+    close.call(document);
+  }
   function receive(event) {
     if (event.source !== parent) return;
     removeEventListener("message", receive);
-    document.open();
-    document.write(event.data);
-    document.close();
+    parts = event.data.split(/(?<=<\\/script[^>]*>)/i);
+    open.call(document);
+    document.close = function () {};
+    tasks.port1.onmessage = writeNext;
+    writeNext();
   }
   addEventListener("message", receive);
   parent.postMessage("${token}", "*");

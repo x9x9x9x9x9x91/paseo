@@ -77,6 +77,35 @@ describe("FileHtmlPreview on desktop, past the frame URL limit", () => {
     expect(previewFrame().getAttribute("sandbox")).toBe("allow-scripts");
   });
 
+  it.each([
+    [
+      "settles a script's promises before the next script",
+      `<script>window.seen = []; Promise.resolve().then(() => {}).then(() => seen.push("settled"));</script>
+       <script>seen.push("next");</script>`,
+      ["settled", "next"],
+    ],
+    [
+      "finishes a page whose forms are named like document methods",
+      `<form name="close"></form><form name="write"></form><script>window.seen = [];</script>`,
+      [],
+    ],
+    [
+      "goes on after a script that writes to the document and closes it",
+      `<script>window.seen = []; document.write("<p>written</p>"); document.close();</script>`,
+      ["written"],
+    ],
+  ])("%s, as a small page does", async (_name, body, expected) => {
+    const page = (padding: string) => `${body}${padding}<p>after</p><script>
+      addEventListener("DOMContentLoaded", () => {
+        const texts = [...document.querySelectorAll("p")].map((p) => p.textContent);
+        parent.postMessage({ result: [...seen, ...texts] }, "*");
+      });
+    </script>`;
+
+    expect(await show(page(""))).toEqual([...expected, "after"]);
+    expect(await show(page(PADDING))).toEqual([...expected, "after"]);
+  });
+
   it("shows a changed page in a new frame", async () => {
     const page = (name: string) =>
       `${PADDING}<script>parent.postMessage({ result: "${name}" }, "*");</script>`;
