@@ -115,12 +115,18 @@ async function readAllPages<Entry>(
   return entries;
 }
 
+function isChatBusy({ agent }: { agent: LocalWorkAgent }): boolean {
+  return agent.status === "initializing" || isAgentBusy(agent);
+}
+
 /**
  * What is live on this computer's daemon (ALM-9068), asked of the daemon itself: the lists the app
  * holds can be from before a lost connection. No client or a failed read says nothing.
  *
  * A chat that waits for its own helpers or a workflow is idle and does not say what it waits on.
  * Its workspace's status counts those, but not a background chat's, whose helpers are asked for.
+ * A closed chat has none, and asking can load its provider. A background chat's next turn can
+ * start once its helper ends, so the chats are read again after the helpers.
  * An unread error or an open question outranks a running helper in that status and may hide one,
  * so both hold the install back.
  */
@@ -128,26 +134,26 @@ export async function readLocalWork(client: LocalWorkClient | null): Promise<Loc
   if (!client) return "not-loaded";
   const background = client.supportsBackgroundWorkspaces() ? { includeBackground: true } : {};
   try {
-    const agents = await readAllPages((page) =>
-      client.fetchAgents({ scope: "active", ...background, page }),
-    );
-    if (agents.some(({ agent }) => agent.status === "initializing" || isAgentBusy(agent))) {
-      return "chat-busy";
-    }
+    const readChats = () =>
+      readAllPages((page) => client.fetchAgents({ scope: "active", ...background, page }));
+    const chats = await readChats();
+    if (chats.some(isChatBusy)) return "chat-busy";
     const workspaces = await readAllPages((page) =>
       client.fetchWorkspaces({ ...background, page }),
     );
     const live = workspaces.find(({ status }) => !QUIET_WORKSPACE_STATUSES.has(status));
     if (live) return `workspace-${live.status}`;
+    const backgroundChats = chats.filter(
+      ({ agent }) => agent.background && agent.status !== "closed",
+    );
+    if (backgroundChats.length === 0) return "quiet";
     const helpers = await Promise.all(
-      agents
-        .filter(({ agent }) => agent.background)
-        .map(({ agent }) => client.listProviderSubagents(agent.id)),
+      backgroundChats.map(({ agent }) => client.listProviderSubagents(agent.id)),
     );
-    const isHelperRunning = helpers.some(({ subagents }) =>
-      subagents.some(({ status }) => status === "running"),
-    );
-    return isHelperRunning ? "background-helper" : "quiet";
+    if (helpers.some(({ subagents }) => subagents.some(({ status }) => status === "running"))) {
+      return "background-helper";
+    }
+    return (await readChats()).some(isChatBusy) ? "chat-busy" : "quiet";
   } catch {
     return "not-loaded";
   }

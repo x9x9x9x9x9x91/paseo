@@ -160,9 +160,9 @@ describe("night update install — live work", () => {
   it("counts a starting or running chat, a background one too", async () => {
     expect(await readLocalWork(daemon([{ status: "initializing" }], ["done"]))).toBe("chat-busy");
     expect(await readLocalWork(daemon([{ status: "running" }], ["done"]))).toBe("chat-busy");
-    expect(
-      await readLocalWork(daemon([{ status: "running", background: true }], ["done"])),
-    ).toBe("chat-busy");
+    expect(await readLocalWork(daemon([{ status: "running", background: true }], ["done"]))).toBe(
+      "chat-busy",
+    );
   });
 
   it("counts an idle chat that waits for a background command or another chat", async () => {
@@ -186,6 +186,34 @@ describe("night update install — live work", () => {
       }),
     });
     expect(await readLocalWork(client)).toBe("background-helper");
+  });
+
+  it("does not ask a closed background chat for helpers, as it can have none", async () => {
+    const closed = { background: true, status: "closed" as const };
+    const running = async () => ({ subagents: [{ status: "running" }] });
+    const fail = async () => {
+      throw new Error("the provider could not be loaded");
+    };
+    for (const listProviderSubagents of [running, fail]) {
+      expect(await readLocalWork(daemon([closed], ["done"], { listProviderSubagents }))).toBe(
+        "quiet",
+      );
+    }
+  });
+
+  it("counts a background chat whose next turn starts while the daemon is asked", async () => {
+    const atRest = daemon([{ background: true }], ["done"]);
+    const atWork = daemon([{ background: true, status: "running" }], ["done"]);
+    let isAtWork = false;
+    const client: LocalWorkClient = {
+      ...atRest,
+      fetchAgents: (query) => (isAtWork ? atWork : atRest).fetchAgents(query),
+      fetchWorkspaces: (query) => {
+        isAtWork = true;
+        return atRest.fetchWorkspaces(query);
+      },
+    };
+    expect(await readLocalWork(client)).toBe("chat-busy");
   });
 
   it("counts an unread error or an open question, which may hide a running helper", async () => {

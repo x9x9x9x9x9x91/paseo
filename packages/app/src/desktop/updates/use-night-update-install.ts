@@ -50,9 +50,9 @@ export function useNightUpdateInstall(input: {
       const hasNoDaemon =
         localServerIdState.status === "resolved" && localServerIdState.serverId === null;
       const localWork = hasNoDaemon ? "quiet" : await readLocalWork(localClient);
-      // Read last, so someone back at the computer during a slow answer still counts.
+      // The idle time and the clock are read last, as the answer can be slow.
       const systemIdleMs = await readDesktopSystemIdleTimeMs(invokeDesktopCommand);
-      decision = decideNightInstall({ ...due, systemIdleMs, localWork });
+      decision = decideNightInstall({ ...due, now: new Date(), systemIdleMs, localWork });
     }
     logNightWait(decision);
     if (!decision.install) return;
