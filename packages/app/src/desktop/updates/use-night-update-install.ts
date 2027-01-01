@@ -6,15 +6,20 @@ import type { DesktopAppUpdateStatus } from "@/desktop/updates/desktop-app-updat
 import {
   NIGHT_INSTALL_POLL_MS,
   createLocalStorageNightAttemptStore,
+  createNightWaitLog,
   decideNightInstall,
-  hasBusyChats,
+  readLocalWork,
 } from "@/desktop/updates/night-update-install";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
-import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import {
+  useHostRuntimeAgentDirectoryStatus,
+  useHostRuntimeIsConnected,
+} from "@/runtime/host-runtime";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useSessionStore } from "@/stores/session-store";
 
 const attemptStore = createLocalStorageNightAttemptStore();
+const logNightWait = createNightWaitLog((line) => console.info(line));
 
 /** Runs the night install described in night-update-install.ts. */
 export function useNightUpdateInstall(input: {
@@ -29,14 +34,13 @@ export function useNightUpdateInstall(input: {
   const localServerIdState = useLocalDaemonServerIdState();
   const localServerId =
     localServerIdState.status === "resolved" ? localServerIdState.serverId : null;
-  // A chat list read while the host is away may be stale, so it says nothing.
-  const isLocalHostConnected = useHostRuntimeIsConnected(localServerId ?? "");
-  const localChatsBusy = useSessionStore((state) => {
-    if (localServerIdState.status !== "resolved") return null;
-    if (localServerIdState.serverId === null) return false;
-    if (!isLocalHostConnected) return null;
-    const agents = state.sessions[localServerIdState.serverId]?.agents;
-    return agents ? hasBusyChats(agents) : null;
+  const isConnected = useHostRuntimeIsConnected(localServerId ?? "");
+  const directoryStatus = useHostRuntimeAgentDirectoryStatus(localServerId ?? "");
+  const localWork = useSessionStore((state) => {
+    if (localServerIdState.status !== "resolved") return "not-loaded";
+    if (localServerIdState.serverId === null) return "quiet";
+    const session = state.sessions[localServerIdState.serverId];
+    return readLocalWork({ isConnected, directoryStatus, session });
   });
   // Kept beside the stored night so a storage that cannot be written still tries once.
   const lastAttemptNightRef = useRef<string | null>(null);
@@ -51,8 +55,9 @@ export function useNightUpdateInstall(input: {
       isInstalling: input.isInstalling,
       lastAttemptNight: lastAttemptNightRef.current ?? attemptStore.read(),
       systemIdleMs,
-      localChatsBusy,
+      localWork,
     });
+    logNightWait(decision);
     if (!decision.install) return;
     lastAttemptNightRef.current = decision.night;
     attemptStore.write(decision.night);

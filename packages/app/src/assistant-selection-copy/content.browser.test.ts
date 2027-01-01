@@ -1503,6 +1503,17 @@ describe("assistant selection quote", () => {
     expect(quote).toContain("- First bullet text");
   });
 
+  it("quotes characters Markdown would escape as the reply shows them", () => {
+    const message = mountFixture();
+    message.innerHTML =
+      '<div data-paseo-markdown-tag="p"><strong>1. Before a chat answers</strong></div>' +
+      '<div data-paseo-markdown-tag="p">1. Set max_retries_now first.</div>';
+
+    expect(createAssistantSelectionMarkdown(selectNodeContents(message))).toBe(
+      "**1. Before a chat answers**\n\n1. Set max_retries_now first.",
+    );
+  });
+
   it("does not quote a collapsed or non-assistant selection", () => {
     const message = mountFixture();
     expect(

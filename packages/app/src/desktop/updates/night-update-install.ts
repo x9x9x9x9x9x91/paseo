@@ -1,6 +1,8 @@
-import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
+import { isAgentBusy } from "@getpaseo/protocol/agent-state-bucket";
 import type { DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
 import type { DesktopAppUpdateStatus } from "@/desktop/updates/desktop-app-updater";
+import type { HostRuntimeAgentDirectoryStatus } from "@/runtime/host-runtime";
+import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 
 /**
  * The night install (ALM-7103): in the Auto update mode, a downloaded update installs by
@@ -9,9 +11,11 @@ import type { DesktopAppUpdateStatus } from "@/desktop/updates/desktop-app-updat
  *
  * - It waits until the computer has had no input for {@link NIGHT_INSTALL_QUIET_MS}, so it never
  *   cuts in while someone is at work.
- * - An install stops the app's own daemon, which closes a chat mid-turn. So it waits while a chat on
- *   this computer's daemon is mid-turn, "Resume on startup" or not: that setting skips scheduled and
- *   internal chats, which the app cannot tell apart.
+ * - An install stops the app's own daemon, which closes a chat mid-turn and ends the helpers,
+ *   workflows and commands a chat waits for. So it waits while any of that is live on this
+ *   computer's daemon ({@link readLocalWork}), "Resume on startup" or not: that setting skips
+ *   scheduled and internal chats, which the app cannot tell apart.
+ * - Why it waits goes to the app's log ({@link createNightWaitLog}).
  * - It tries once a night. A failed install leaves the banner as a clicked one does, and an
  *   install that brings the same app back does not loop.
  */
@@ -22,7 +26,13 @@ export const NIGHT_INSTALL_POLL_MS = 60 * 1000;
 
 const LAST_ATTEMPT_STORAGE_KEY = "paseo:night-update-install:last-attempt-night";
 
-const BUSY_STATUSES: ReadonlySet<AgentLifecycleStatus> = new Set(["initializing", "running"]);
+type WorkspaceStatus = WorkspaceDescriptor["status"];
+
+/** The only quiet ones, so a status upstream adds later holds the install back too. */
+const QUIET_WORKSPACE_STATUSES: ReadonlySet<WorkspaceStatus> = new Set(["done", "attention"]);
+
+/** What keeps this computer's daemon from being stopped: nothing ("quiet"), or the first thing found. */
+export type LocalWork = "quiet" | "not-loaded" | "chat-busy" | `workspace-${WorkspaceStatus}`;
 
 export interface NightInstallInput {
   now: Date;
@@ -33,8 +43,7 @@ export interface NightInstallInput {
   lastAttemptNight: string | null;
   /** Time since the last input anywhere on the computer, null when it could not be read. */
   systemIdleMs: number | null;
-  /** Whether a chat on this computer's daemon is mid-turn, null while that is not known. */
-  localChatsBusy: boolean | null;
+  localWork: LocalWork;
 }
 
 export type NightInstallDecision =
@@ -48,7 +57,7 @@ export type NightInstallDecision =
         | "not-night"
         | "tried-tonight"
         | "in-use"
-        | "chats-busy";
+        | Exclude<LocalWork, "quiet">;
     };
 
 /** The local calendar day a night belongs to, as YYYY-MM-DD. */
@@ -64,15 +73,51 @@ export function isInNightWindow(date: Date): boolean {
   return hour >= NIGHT_INSTALL_START_HOUR && hour < NIGHT_INSTALL_END_HOUR;
 }
 
-export function hasBusyChats(
-  agents: ReadonlyMap<string, { status: AgentLifecycleStatus; archivedAt?: Date | null }>,
-): boolean {
-  for (const agent of agents.values()) {
-    if (!agent.archivedAt && BUSY_STATUSES.has(agent.status)) {
-      return true;
+export interface LocalDirectory {
+  isConnected: boolean;
+  directoryStatus: HostRuntimeAgentDirectoryStatus;
+  session:
+    | {
+        hasHydratedAgents: boolean;
+        hasListedWorkspaces: boolean;
+        agents: ReadonlyMap<
+          string,
+          Pick<Agent, "status" | "archivedAt" | "backgroundWork" | "waitingOn">
+        >;
+        workspaces: ReadonlyMap<string, Pick<WorkspaceDescriptor, "status">>;
+      }
+    | undefined;
+}
+
+/**
+ * What is live on this computer's daemon (ALM-9068). A chat that waits for its own helpers or a
+ * workflow is idle and does not say what it waits on; only its workspace's status counts those.
+ * An unread error or an open question outranks a running helper in that status and may hide one,
+ * so both hold the install back. Lists that are not loaded from the connected daemon say nothing:
+ * they may be empty or stale.
+ */
+export function readLocalWork({
+  isConnected,
+  directoryStatus,
+  session,
+}: LocalDirectory): LocalWork {
+  if (
+    !isConnected ||
+    directoryStatus !== "ready" ||
+    !session?.hasHydratedAgents ||
+    !session.hasListedWorkspaces
+  ) {
+    return "not-loaded";
+  }
+  for (const agent of session.agents.values()) {
+    if (!agent.archivedAt && (agent.status === "initializing" || isAgentBusy(agent))) {
+      return "chat-busy";
     }
   }
-  return false;
+  for (const workspace of session.workspaces.values()) {
+    if (!QUIET_WORKSPACE_STATUSES.has(workspace.status)) return `workspace-${workspace.status}`;
+  }
+  return "quiet";
 }
 
 export function decideNightInstall(input: NightInstallInput): NightInstallDecision {
@@ -87,10 +132,40 @@ export function decideNightInstall(input: NightInstallInput): NightInstallDecisi
   if (input.systemIdleMs === null || input.systemIdleMs < NIGHT_INSTALL_QUIET_MS) {
     return { install: false, reason: "in-use" };
   }
-  if (input.localChatsBusy !== false) {
-    return { install: false, reason: "chats-busy" };
-  }
+  if (input.localWork !== "quiet") return { install: false, reason: input.localWork };
   return { install: true, night };
+}
+
+function describeNightWait(decision: NightInstallDecision): string | null {
+  if (decision.install) return null;
+  switch (decision.reason) {
+    case "not-automatic":
+    case "no-update":
+    case "installing":
+    case "not-night":
+    case "tried-tonight":
+      return null;
+    case "in-use":
+      return "the computer is in use";
+    case "not-loaded":
+      return "the chats on this computer are not loaded";
+    case "chat-busy":
+      return "a chat is at work or waits for something it started";
+    default:
+      return `a workspace's status is ${decision.reason.slice("workspace-".length)}`;
+  }
+}
+
+/** Logs why a due install waits, once each time the reason changes rather than at every check. */
+export function createNightWaitLog(
+  log: (line: string) => void,
+): (decision: NightInstallDecision) => void {
+  let last: string | null = null;
+  return (decision) => {
+    const wait = describeNightWait(decision);
+    if (wait !== null && wait !== last) log(`[NightUpdate] Waiting: ${wait}`);
+    last = wait;
+  };
 }
 
 export interface NightAttemptStore {
