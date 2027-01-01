@@ -67,6 +67,8 @@ import {
   releaseKey,
   releaseNotices,
   retriedPasses,
+  seatArgs,
+  seatLimitMs,
   seatNode,
   signedBy,
   sameRequirement,
@@ -1864,6 +1866,14 @@ test("a red check on the px box fails the run at its step with its log, before a
   // The checks before it ran, and none after it.
   assert.ok(existsSync(path.join(runDir, "format.log")));
   assert.equal(existsSync(path.join(runDir, "typecheck.log")), false);
+});
+
+test("the checks wait two hours in line for a px box, and the job's own limit cuts neither that wait nor the run after it (ALM-9065)", () => {
+  const args = seatArgs("2027-01-01T16-23-07", {});
+  const own = args.slice(0, args.indexOf("--"));
+  const minutes = (option) => Number(own[own.indexOf(option) + 1]);
+  assert.equal(minutes("--wait"), 120);
+  assert.ok(seatLimitMs() >= (minutes("--wait") + minutes("--cap") + 30) * 60_000);
 });
 
 test("no px box or a dropped link is busy; a box that broke before, during or on another tree fails at seat", (t) => {
