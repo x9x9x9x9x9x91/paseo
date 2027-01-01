@@ -1,7 +1,5 @@
-import { useMemo } from "react";
-import { Text, View } from "react-native";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { StyleSheet } from "react-native-unistyles";
 import { isElectronRuntime } from "@/desktop/host";
 import { withPreviewCsp } from "./html-preview-csp";
 
@@ -29,20 +27,6 @@ const iframeStyle = {
   backgroundColor: "white",
 } as const;
 
-const styles = StyleSheet.create((theme) => ({
-  status: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    padding: theme.spacing[4],
-  },
-  statusText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    textAlign: "center",
-  },
-}));
-
 export function FileHtmlPreview({ html, testID }: { html: string; testID?: string }) {
   const { t } = useTranslation();
   // A document URL lets the browser resolve fragment links within the preview.
@@ -52,11 +36,7 @@ export function FileHtmlPreview({ html, testID }: { html: string; testID?: strin
     [html],
   );
   if (source.length > MAX_DESKTOP_PREVIEW_URL_LENGTH && isElectronRuntime()) {
-    return (
-      <View role="status" style={styles.status}>
-        <Text style={styles.statusText}>{t("panels.file.tooLargeToDisplay")}</Text>
-      </View>
-    );
+    return <LargeHtmlPreview html={html} testID={testID} />;
   }
   return (
     // Each document loads in a new frame. The Source view keeps this preview mounted and hidden,
@@ -67,6 +47,46 @@ export function FileHtmlPreview({ html, testID }: { html: string; testID?: strin
       data-testid={testID}
       title={t("panels.file.filePanels.builtin.html")}
       src={source}
+      sandbox={SANDBOX}
+      referrerPolicy="no-referrer"
+      style={iframeStyle}
+    />
+  );
+}
+
+/**
+ * Starts loading `source` as the frame's `srcdoc`, with `about:srcdoc` as its base. Chromium takes a
+ * srcdoc document's base from the app's document when the load starts, and the app's own would lead
+ * fragment links out of the document and tell the page the app's address. So the app's document has
+ * this base for that one step. A `<base>` in the page itself would not do: the page can remove it.
+ */
+function loadSrcdoc(frame: HTMLIFrameElement, source: string): void {
+  const base = document.createElement("base");
+  base.href = "about:srcdoc";
+  document.head.prepend(base);
+  try {
+    frame.srcdoc = source;
+  } finally {
+    base.remove();
+  }
+}
+
+/**
+ * A document too long for a frame URL, given to the frame as `srcdoc` (ALM-9069). Not a `blob:` URL:
+ * under the packaged app's `paseo:` scheme Chromium refuses its fragment links.
+ */
+function LargeHtmlPreview({ html, testID }: { html: string; testID?: string }) {
+  const { t } = useTranslation();
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  useLayoutEffect(() => {
+    if (frameRef.current) loadSrcdoc(frameRef.current, withPreviewCsp(html));
+  }, [html]);
+  return (
+    <iframe
+      key={html}
+      ref={frameRef}
+      data-testid={testID}
+      title={t("panels.file.filePanels.builtin.html")}
       sandbox={SANDBOX}
       referrerPolicy="no-referrer"
       style={iframeStyle}

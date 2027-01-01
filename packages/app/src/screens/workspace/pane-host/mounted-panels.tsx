@@ -121,6 +121,15 @@ export function useMountedPaneTabs({
   return mountedTabIds.flatMap((tabId) => stableTabs.get(tabId) ?? []);
 }
 
+/**
+ * An order that reordering the tabs does not change. Moving a panel in the DOM reloads every iframe
+ * in it, and a large HTML preview then loads with the app's address as its base (ALM-9069). Only one
+ * panel shows at a time, so their order is never seen.
+ */
+function orderTabsForStableRender(tabs: readonly WorkspaceTabDescriptor[]) {
+  return [...tabs].sort((left, right) => left.tabId.localeCompare(right.tabId));
+}
+
 /** Mounts panel implementations behind the shared host contract and retains modified tabs. */
 export function WorkspacePanelHost({
   paneId,
@@ -133,8 +142,9 @@ export function WorkspacePanelHost({
   host,
 }: WorkspacePanelHostProps) {
   const mountedTabs = useMountedPaneTabs({ workspace, tabs, activeTabId });
+  const panels = useMemo(() => orderTabsForStableRender(mountedTabs), [mountedTabs]);
 
-  return mountedTabs.map((tab) => {
+  return panels.map((tab) => {
     const visible = tab.tabId === activeTabId;
     return (
       <MountedTab
